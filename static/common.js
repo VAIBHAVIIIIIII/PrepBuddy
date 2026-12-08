@@ -1,6 +1,22 @@
 'use strict';
 // Shared helpers for the app and the print page.
 
+// Light or dark: the saved choice wins, otherwise the system preference. This runs before the
+// screens paint, so the page never flashes the wrong theme.
+const THEME_KEY = 'paperdesk-theme';
+function preferredTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch (e) { /* storage blocked */ }
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+function setTheme(mode) {
+  document.documentElement.dataset.theme = mode;
+  try { localStorage.setItem(THEME_KEY, mode); } catch (e) { /* storage blocked */ }
+}
+document.documentElement.dataset.theme = document.documentElement.dataset.theme || preferredTheme();
+
 const QTYPE = { mcq_single: 'Single correct', mcq_multi: 'Multiple correct', numerical: 'Numerical' };
 const LEVEL = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 const STATUS = { fresh: 'Fresh', used: 'Used', set_aside: 'Set aside' };

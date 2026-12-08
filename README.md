@@ -9,8 +9,12 @@ no-repeat rule, replace-a-question, print/PDF export. PDF/Word extraction is Pha
 
 Needs Python 3.9 or newer. No packages to install.
 
+    export GEMINI_API_KEY=... # optional: turns on Gemini difficulty tagging
     python3 seed_demo.py     # optional: demo teachers and a few hundred practice questions
     python3 server.py        # http://127.0.0.1:8000
+
+`GEMINI_MODEL` overrides the model (default `gemini-3.5-flash-lite`). Without a key the app works
+as before except that a question has to be given an easy/medium/hard level by hand.
 
 On the first run the server prints the admin password once (username `admin`). To choose it yourself,
 set `PAPER_DESK_ADMIN_PASSWORD` before the first run. Demo teachers `phys.a`, `maths.a`, `phys.b` use the
@@ -28,11 +32,18 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
   chapter test are included as starting points. Check them against the current official pattern.
 - **Questions** support LaTeX between `$...$`. Types: single correct, multiple correct, numerical.
   Duplicate question text in one bank is rejected.
+- **Difficulty** is easy, medium or hard. Choose it yourself, or leave it on "Auto (Gemini)" and the
+  Gemini API reads the question and tags it (`difficulty_auto` records where a level came from).
+  "Tag difficulties with AI" on the Questions tab tags a whole existing bank, and a CSV row with an
+  empty difficulty column is tagged on import.
 
 ## The rules the generator follows
 
-1. **Balance.** Each section's questions are spread evenly over the chosen topics, and picked to match
-   the format's easy/medium/hard mix. The same draw number on the same bank gives the same paper.
+1. **Balance.** Each section's questions are spread over the chosen topics by the priority the teacher
+   gave each topic (equal priority means an even spread), and picked to match the easy/medium/hard
+   numbers asked for in step 3. Those numbers start from the format's mix and can be changed per
+   section; when a topic has no question of a level left, the nearest difficulty fills in and the
+   draft says so. The same draw number on the same bank gives the same paper.
 2. **No repeats.** A question joins the "used" list only when a paper is finalized (drafts use nothing).
    Used questions are not picked again until the fresh ones of that topic and question type run out.
    Then the round restarts: every question becomes fresh again except the ones in the paper being finalized.
@@ -61,6 +72,7 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
 
     server.py       HTTP server and API
     engine.py       generation, no-repeat cycles, replace and finalize rules
+    ai.py           Gemini difficulty tagging (basic generateContent call)
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
     static/         the screens (index.html, app.js, print.html, print.js, style.css)

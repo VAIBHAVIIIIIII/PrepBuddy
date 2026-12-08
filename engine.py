@@ -20,6 +20,8 @@ import random
 import re
 import time
 
+import ai
+
 QTYPES = ("mcq_single", "mcq_multi", "numerical")
 QTYPE_ALIASES = {
     "mcq_single": "mcq_single", "single": "mcq_single", "mcq": "mcq_single", "scq": "mcq_single",
@@ -27,7 +29,11 @@ QTYPE_ALIASES = {
     "numerical": "numerical", "integer": "numerical", "numeric": "numerical", "nat": "numerical",
 }
 DIFFICULTY_ALIASES = {"1": 1, "easy": 1, "e": 1, "2": 2, "medium": 2, "m": 2, "3": 3, "hard": 3, "h": 3}
+AUTO_DIFFICULTY = ("", "auto", "ai", "gemini")
+LEVEL_KEYS = {1: ("1", "easy"), 2: ("2", "medium"), 3: ("3", "hard")}
+LEVEL_NAMES = {1: "easy", 2: "medium", 3: "hard"}
 ASIDE_PAPERS = 3
+NO_KEY_HINT = "No Gemini API key is set, so this question has no difficulty. Add GEMINI_API_KEY, or pick easy, medium or hard yourself."
 
 
 class EngineError(Exception):
@@ -52,17 +58,20 @@ def workspace_row(conn, ws_id):
     return row
 
 
-def clean_question(conn, ws, data):
-    """Validate and normalise question fields coming from a form or a CSV row."""
+def clean_question(conn, ws, data, allow_auto=False):
+    """Validate and normalise question fields coming from a form or a CSV row.
+    With allow_auto, an empty or 'auto' difficulty is left as None for Gemini to tag."""
     text = (data.get("text") or "").strip()
     if not text:
         raise EngineError("The question text is empty.")
     qtype = QTYPE_ALIASES.get(str(data.get("qtype", "")).strip().lower())
     if not qtype:
         raise EngineError("Question type must be mcq_single, mcq_multi or numerical.")
-    difficulty = DIFFICULTY_ALIASES.get(str(data.get("difficulty", "")).strip().lower())
-    if not difficulty:
-        raise EngineError("Difficulty must be easy, medium or hard (or 1, 2, 3).")
+    raw_difficulty = str(data.get("difficulty", "")).strip().lower()
+    auto = allow_auto and raw_difficulty in AUTO_DIFFICULTY
+    difficulty = None if auto else DIFFICULTY_ALIASES.get(raw_difficulty)
+    if difficulty is None and not auto:
+        raise EngineError("Difficulty must be easy, medium or hard (or 1, 2, 3), or auto for Gemini.")
     topic = data.get("topic_id")
     if topic is None and data.get("topic"):
         row = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ?",
@@ -73,7 +82,9 @@ def clean_question(conn, ws, data):
     if topic is None or not conn.execute("SELECT 1 FROM topics WHERE id = ? AND subject_id = ?",
                                          (topic, ws["subject_id"])).fetchone():
         raise EngineError(f"Choose a topic from {ws['subject_name']}.")
-    out = {"topic_id": int(topic), "qtype": qtype, "difficulty": difficulty, "text": text,
+    topic_name = conn.execute("SELECT name FROM topics WHERE id = ?", (topic,)).fetchone()["name"]
+    out = {"topic_id": int(topic), "topic_name": topic_name, "qtype": qtype, "difficulty": difficulty,
+           "difficulty_auto": 1 if auto else 0, "text": text,
            "solution": (data.get("solution") or "").strip(), "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": ""}
     answer = str(data.get("answer") or "").strip()
     if qtype in ("mcq_single", "mcq_multi"):
@@ -97,15 +108,25 @@ def clean_question(conn, ws, data):
     return out
 
 
-def add_question(conn, ws_id, data):
-    ws = workspace_row(conn, ws_id)
-    q = clean_question(conn, ws, data)
+def ai_tag(ws, questions):
+    """Ask Gemini for a difficulty for each cleaned question. Returns levels in order."""
+    if not ai.enabled():
+        raise EngineError(NO_KEY_HINT)
+    items = [{"topic": q.get("topic_name", ""), "qtype": q["qtype"], "text": q["text"],
+              "options": [q.get("opt_a"), q.get("opt_b"), q.get("opt_c"), q.get("opt_d")]} for q in questions]
+    try:
+        return [r["difficulty"] for r in ai.tag_questions(ws["subject_name"], items)]
+    except ai.AiError as exc:
+        raise EngineError(f"Gemini could not tag the difficulty: {exc} Pick a level yourself instead.")
+
+
+def _insert_question(conn, ws_id, q):
     try:
         cur = conn.execute(
-            """INSERT INTO questions (workspace_id, topic_id, qtype, difficulty, text, text_key,
+            """INSERT INTO questions (workspace_id, topic_id, qtype, difficulty, difficulty_auto, text, text_key,
                opt_a, opt_b, opt_c, opt_d, answer, solution)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["text"], text_key(q["text"]),
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], text_key(q["text"]),
              q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"]))
     except Exception as exc:
         if "UNIQUE" in str(exc):
@@ -114,21 +135,61 @@ def add_question(conn, ws_id, data):
     return cur.lastrowid
 
 
+def add_question(conn, ws_id, data):
+    ws = workspace_row(conn, ws_id)
+    q = clean_question(conn, ws, data, allow_auto=True)
+    if q["difficulty"] is None:
+        q["difficulty"] = ai_tag(ws, [q])[0]
+        q["difficulty_auto"] = 1
+    return _insert_question(conn, ws_id, q)
+
+
 def update_question(conn, ws_id, qid, data):
     ws = workspace_row(conn, ws_id)
     if not conn.execute("SELECT 1 FROM questions WHERE id = ? AND workspace_id = ?", (qid, ws_id)).fetchone():
         raise EngineError("Question not found.")
-    q = clean_question(conn, ws, data)
+    q = clean_question(conn, ws, data, allow_auto=True)
+    if q["difficulty"] is None:
+        q["difficulty"] = ai_tag(ws, [q])[0]
+        q["difficulty_auto"] = 1
     try:
         conn.execute(
-            """UPDATE questions SET topic_id=?, qtype=?, difficulty=?, text=?, text_key=?, opt_a=?, opt_b=?,
-               opt_c=?, opt_d=?, answer=?, solution=? WHERE id=?""",
-            (q["topic_id"], q["qtype"], q["difficulty"], q["text"], text_key(q["text"]), q["opt_a"], q["opt_b"],
-             q["opt_c"], q["opt_d"], q["answer"], q["solution"], qid))
+            """UPDATE questions SET topic_id=?, qtype=?, difficulty=?, difficulty_auto=?, text=?, text_key=?,
+               opt_a=?, opt_b=?, opt_c=?, opt_d=?, answer=?, solution=? WHERE id=?""",
+            (q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], text_key(q["text"]),
+             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"], qid))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("Another question in the bank has the same text.")
         raise
+
+
+def tag_bank_difficulties(conn, ws_id, limit=20):
+    """Tag every question in the bank that Gemini has not tagged yet, up to limit per call."""
+    ws = workspace_row(conn, ws_id)
+    limit = max(1, min(int(limit), 60))
+    rows = conn.execute(
+        """SELECT q.id, q.topic_id, q.qtype, q.text, q.opt_a, q.opt_b, q.opt_c, q.opt_d
+           FROM questions q WHERE q.workspace_id = ? AND q.difficulty_auto = 0 ORDER BY q.id LIMIT ?""",
+        (ws_id, limit)).fetchall()
+    remaining = conn.execute("SELECT COUNT(*) FROM questions WHERE workspace_id = ? AND difficulty_auto = 0",
+                             (ws_id,)).fetchone()[0]
+    if not rows:
+        return {"tagged": 0, "remaining": remaining, "levels": {}}
+    names = {r["id"]: r["name"] for r in conn.execute(
+        "SELECT id, name FROM topics WHERE subject_id = ?", (ws["subject_id"],))}
+    items = [{"topic_id": r["topic_id"], "topic_name": names.get(r["topic_id"], ""), "qtype": r["qtype"],
+              "text": r["text"], "opt_a": r["opt_a"], "opt_b": r["opt_b"], "opt_c": r["opt_c"],
+              "opt_d": r["opt_d"]} for r in rows]
+    levels = ai_tag(ws, items)
+    counts = {1: 0, 2: 0, 3: 0}
+    for row, level in zip(rows, levels):
+        conn.execute("UPDATE questions SET difficulty = ?, difficulty_auto = 1 WHERE id = ?", (level, row["id"]))
+        counts[level] += 1
+    remaining = conn.execute("SELECT COUNT(*) FROM questions WHERE workspace_id = ? AND difficulty_auto = 0",
+                             (ws_id,)).fetchone()[0]
+    return {"tagged": len(rows), "remaining": remaining,
+            "levels": {str(k): v for k, v in counts.items()}}
 
 
 def delete_question(conn, ws_id, qid):
@@ -147,11 +208,11 @@ def import_csv(conn, ws_id, csv_text):
     if not reader.fieldnames:
         raise EngineError("The CSV file is empty.")
     fields = {f.strip().lower(): f for f in reader.fieldnames if f}
-    for needed in ("topic", "type", "difficulty", "question", "answer"):
+    for needed in ("topic", "type", "question", "answer"):  # difficulty may be left empty for Gemini
         if needed not in fields:
             raise EngineError(f"The CSV is missing the '{needed}' column.")
     get = lambda row, name: (row.get(fields.get(name, ""), "") or "").strip()
-    added, errors = 0, []
+    added, errors, pending = 0, [], []
     for number, row in enumerate(reader, start=2):
         if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
             continue
@@ -160,7 +221,24 @@ def import_csv(conn, ws_id, csv_text):
                 "opt_a": get(row, "option_a"), "opt_b": get(row, "option_b"),
                 "opt_c": get(row, "option_c"), "opt_d": get(row, "option_d")}
         try:
-            add_question(conn, ws_id, data)
+            pending.append((number, clean_question(conn, ws, data, allow_auto=True)))
+        except EngineError as exc:
+            errors.append({"row": number, "error": str(exc)})
+
+    # One Gemini pass for every row whose difficulty column was empty or 'auto'.
+    need_ai = [(number, q) for number, q in pending if q["difficulty"] is None]
+    if need_ai:
+        if not ai.enabled():
+            errors.extend({"row": number, "error": NO_KEY_HINT} for number, _ in need_ai)
+            pending = [(number, q) for number, q in pending if q["difficulty"] is not None]
+        else:
+            levels = ai_tag(ws, [q for _, q in need_ai])
+            for (number, q), level in zip(need_ai, levels):
+                q["difficulty"], q["difficulty_auto"] = level, 1
+
+    for number, q in pending:
+        try:
+            _insert_question(conn, ws_id, q)
             added += 1
         except EngineError as exc:
             errors.append({"row": number, "error": str(exc)})
@@ -168,15 +246,21 @@ def import_csv(conn, ws_id, csv_text):
 
 
 def bank_stats(conn, ws_id):
+    """Per topic and question type: how many are fresh, used, set aside, and how many of each
+    difficulty could still be picked (fresh + used)."""
     rows = conn.execute(
-        """SELECT t.id AS topic_id, t.name AS topic, q.qtype, q.status, COUNT(*) AS n
+        """SELECT t.id AS topic_id, t.name AS topic, q.qtype, q.status, q.difficulty, COUNT(*) AS n
            FROM questions q JOIN topics t ON t.id = q.topic_id
-           WHERE q.workspace_id = ? GROUP BY t.id, q.qtype, q.status ORDER BY t.name""", (ws_id,)).fetchall()
+           WHERE q.workspace_id = ? GROUP BY t.id, q.qtype, q.status, q.difficulty ORDER BY t.name""",
+        (ws_id,)).fetchall()
     topics = {}
     for r in rows:
         t = topics.setdefault(r["topic_id"], {"topic_id": r["topic_id"], "topic": r["topic"], "types": {}})
-        ty = t["types"].setdefault(r["qtype"], {"fresh": 0, "used": 0, "set_aside": 0})
+        ty = t["types"].setdefault(r["qtype"], {"fresh": 0, "used": 0, "set_aside": 0,
+                                                 "levels": {"1": 0, "2": 0, "3": 0}})
         ty[r["status"]] = r["n"]
+        if r["status"] in ("fresh", "used"):
+            ty["levels"][str(r["difficulty"])] += r["n"]
     return list(topics.values())
 
 
@@ -222,23 +306,51 @@ def pick_with_mix(pool, k, weights, rng):
     return chosen
 
 
-def allocate(n, topic_ids, capacity, rng):
-    """Spread n questions evenly over topics (random topics get the remainder), never exceeding
-    what each topic can supply; the excess moves to topics that still have room."""
+def allocate(n, topic_ids, capacity, rng, weights=None):
+    """Split n questions over the topics by priority (equal when no weights are given), never
+    exceeding what a topic can supply; the excess moves to topics that still have room."""
     alloc = {t: 0 for t in topic_ids}
     order = list(topic_ids)
     rng.shuffle(order)
+    weights = {t: max(float((weights or {}).get(t, 1.0)), 0.0) for t in topic_ids}
+    if sum(weights.values()) <= 0:
+        weights = {t: 1.0 for t in topic_ids}
     left = min(n, sum(capacity.values()))
     while left > 0:
-        moved = False
-        for t in order:
-            if left and alloc[t] < capacity[t]:
-                alloc[t] += 1
-                left -= 1
-                moved = True
+        room = [t for t in order if alloc[t] < capacity[t]]
+        if not room:
+            break
+        share = largest_remainder(left, {t: weights[t] for t in room})
+        moved = 0
+        for t in room:
+            give = min(share[t], capacity[t] - alloc[t], left)
+            alloc[t] += give
+            left -= give
+            moved += give
         if not moved:
             break
     return alloc
+
+
+def _section_want(levels, si, got, mix):
+    """The easy/medium/hard target for one section: the teacher's exact counts when given,
+    otherwise the format's mix spread over the questions that were actually available."""
+    raw = None
+    if isinstance(levels, dict):
+        raw = levels.get(str(si), levels.get(si))
+    elif isinstance(levels, (list, tuple)) and si < len(levels):
+        raw = levels[si]
+    counts = {1: 0, 2: 0, 3: 0}
+    if isinstance(raw, dict):
+        for level, keys in LEVEL_KEYS.items():
+            value = next((raw[key] for key in keys if key in raw), 0)
+            try:
+                counts[level] = max(int(value or 0), 0)
+            except (TypeError, ValueError):
+                counts[level] = 0
+    if sum(counts.values()) <= 0:
+        return largest_remainder(got, mix), False
+    return largest_remainder(got, counts), True
 
 
 def _load_spec(conn, template_id):
@@ -252,7 +364,13 @@ def _load_spec(conn, template_id):
 # Generate
 # ----------------------------------------------------------------------------------------------
 
-def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None):
+def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None, priorities=None, levels=None):
+    """Build a draft paper.
+
+    priorities  {topic_id: weight} - how much of the paper each chosen topic should get.
+    levels      {section_index: {easy, medium, hard}} - exact difficulty counts per section.
+                Leave it out to use the format's difficulty mix.
+    """
     ws = workspace_row(conn, ws_id)
     tpl, spec = _load_spec(conn, template_id)
     topic_ids = [int(t) for t in topic_ids]
@@ -264,6 +382,18 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
     seed = int(seed) if seed not in (None, "") else random.SystemRandom().randrange(1, 2 ** 31)
     rng = random.Random(seed)
     mix = {int(k): float(v) for k, v in spec.get("difficulty_mix", {}).items()} or {1: .3, 2: .5, 3: .2}
+    weights = {t: 1.0 for t in topic_ids}
+    if isinstance(priorities, dict):
+        for key, value in priorities.items():
+            try:
+                tid = int(key)
+                weight = max(float(value), 0.0)
+            except (TypeError, ValueError):
+                continue
+            if tid in weights:
+                weights[tid] = weight
+    if sum(weights.values()) <= 0:
+        weights = {t: 1.0 for t in topic_ids}
 
     chosen, placed, notes = set(), [], []
     for si, sec in enumerate(spec["sections"]):
@@ -282,12 +412,13 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
             used = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "used" and r["id"] not in chosen]
             pools[t] = (fresh, used)
         capacity = {t: len(f) + len(u) for t, (f, u) in pools.items()}
-        alloc = allocate(n, topic_ids, capacity, rng)
+        alloc = allocate(n, topic_ids, capacity, rng, weights)
         got = sum(alloc.values())
         if got < n:
             notes.append(f"{sec['name']}: only {got} of {n} questions were available for the selected topics.")
-        want = largest_remainder(got, mix)
-        section_items = []
+        want, exact = _section_want(levels, si, got, mix)
+        target = dict(want)
+        section_items, picked_levels = [], []
         order = list(topic_ids)
         rng.shuffle(order)
         for t in order:
@@ -295,18 +426,28 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
             if not k:
                 continue
             fresh, used = pools[t]
-            weights = lambda: {lvl: max(want[lvl], 0) + 0.001 * mix.get(lvl, 0) for lvl in (1, 2, 3)}
-            part_cur = pick_with_mix(fresh, k, weights(), rng)
+            mix_weights = lambda: {lvl: max(want[lvl], 0) + 0.001 * mix.get(lvl, 0) for lvl in (1, 2, 3)}
+            part_cur = pick_with_mix(fresh, k, mix_weights(), rng)
             for qid, lvl in part_cur:
                 want[lvl] -= 1
                 section_items.append((qid, t, "cur"))
+                picked_levels.append(lvl)
                 chosen.add(qid)
             missing = k - len(part_cur)
             if missing:
-                for qid, lvl in pick_with_mix(used, missing, weights(), rng):
+                for qid, lvl in pick_with_mix(used, missing, mix_weights(), rng):
                     want[lvl] -= 1
                     section_items.append((qid, t, "next"))
+                    picked_levels.append(lvl)
                     chosen.add(qid)
+        if exact and sum(target.values()) == got:
+            actual = {1: 0, 2: 0, 3: 0}
+            for lvl in picked_levels:
+                actual[lvl] += 1
+            short = [LEVEL_NAMES[lvl] for lvl in (1, 2, 3) if actual[lvl] < target[lvl]]
+            if short:
+                notes.append(f"{sec['name']}: some selected topics had no {' or '.join(short)} question left, "
+                             "so nearby difficulties filled the paper.")
         rng.shuffle(section_items)
         for pos, (qid, t, part) in enumerate(section_items):
             placed.append((si, pos, qid, t, part))

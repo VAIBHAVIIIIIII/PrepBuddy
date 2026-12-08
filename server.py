@@ -16,6 +16,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import ai
 import db
 import engine
 
@@ -61,7 +62,7 @@ def need(body, key, label=None):
 
 def question_json(r):
     return {"id": r["id"], "topic_id": r["topic_id"], "topic": r["topic"], "qtype": r["qtype"],
-            "difficulty": r["difficulty"], "text": r["text"],
+            "difficulty": r["difficulty"], "difficulty_auto": r["difficulty_auto"], "text": r["text"],
             "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]], "answer": r["answer"],
             "solution": r["solution"], "status": r["status"], "aside_count": r["aside_count"],
             "times_used": r["times_used"]}
@@ -224,6 +225,12 @@ def api_workspaces(ctx):
         return {"workspaces": [workspace_json(ctx.conn, w, True) for w in rows]}
     rows = ctx.conn.execute(WS_SELECT + " ORDER BY b.name, s.name").fetchall()
     return {"workspaces": [workspace_json(ctx.conn, w, False) for w in rows]}
+
+
+@route("GET", r"/api/config")
+def api_config(ctx):
+    """What the screens need to know about the optional Gemini tagging."""
+    return {"ai": {"enabled": ai.enabled(), "model": ai.model_name()}}
 
 
 @route("GET", r"/api/templates")
@@ -434,7 +441,22 @@ def ws_import(ctx, ws):
 @route("GET", r"/api/ws/(\d+)/stats", role="teacher")
 def ws_stats(ctx, ws):
     ws = own_workspace(ctx, ws)
-    return {"topics": engine.bank_stats(ctx.conn, ws), "counts": workspace_counts(ctx.conn, ws)}
+    untagged = ctx.conn.execute(
+        "SELECT COUNT(*) FROM questions WHERE workspace_id = ? AND difficulty_auto = 0", (ws,)).fetchone()[0]
+    return {"topics": engine.bank_stats(ctx.conn, ws), "counts": workspace_counts(ctx.conn, ws),
+            "untagged": untagged, "ai": {"enabled": ai.enabled(), "model": ai.model_name()}}
+
+
+@route("POST", r"/api/ws/(\d+)/tag-difficulty", role="teacher")
+def ws_tag_difficulty(ctx, ws):
+    """Tag one batch of the bank's questions with Gemini. The screen repeats this call
+    until nothing is left untagged."""
+    ws = own_workspace(ctx, ws)
+    try:
+        limit = int(ctx.body.get("limit") or 20)
+    except (TypeError, ValueError):
+        limit = 20
+    return engine.tag_bank_difficulties(ctx.conn, ws, limit)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -448,7 +470,8 @@ def ws_generate(ctx, ws):
     counts = b.get("counts") if isinstance(b.get("counts"), dict) else {}
     try:
         pid = engine.generate_paper(ctx.conn, ws, int(b.get("template_id") or 0), b.get("topic_ids") or [],
-                                    counts, str(b.get("title") or ""), b.get("seed"))
+                                    counts, str(b.get("title") or ""), b.get("seed"),
+                                    priorities=b.get("priorities"), levels=b.get("levels"))
     except (TypeError, ValueError):
         raise ApiError(400, "Check the counts and the seed: they must be whole numbers.")
     return {"paper_id": pid}
@@ -566,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as exc:
             self.send_json({"error": exc.message}, exc.status)
         except engine.EngineError as exc:
+            self.send_json({"error": str(exc)}, 400)
+        except ai.AiError as exc:
             self.send_json({"error": str(exc)}, 400)
         except Exception:
             traceback.print_exc()

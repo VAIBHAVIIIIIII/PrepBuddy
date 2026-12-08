@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS questions (
     topic_id INTEGER NOT NULL REFERENCES topics(id),
     qtype TEXT NOT NULL CHECK (qtype IN ('mcq_single', 'mcq_multi', 'numerical')),
     difficulty INTEGER NOT NULL CHECK (difficulty BETWEEN 1 AND 3),
+    -- 1 = the stored difficulty was tagged by Gemini, 0 = chosen by the teacher
+    difficulty_auto INTEGER NOT NULL DEFAULT 0,
     text TEXT NOT NULL,
     text_key TEXT NOT NULL,
     opt_a TEXT NOT NULL DEFAULT '',
@@ -172,10 +174,18 @@ def create_user(conn, username, name, password, role):
     return cur.lastrowid
 
 
+def migrate(conn):
+    """Add columns that databases created by an earlier version are missing."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
+    if "difficulty_auto" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN difficulty_auto INTEGER NOT NULL DEFAULT 0")
+
+
 def init_db(conn):
     """Create tables, the starter templates and a first admin account. Returns the admin
     password if a new admin was created, otherwise None."""
     conn.executescript(SCHEMA)
+    migrate(conn)
     for name, spec in DEFAULT_TEMPLATES.items():
         conn.execute("INSERT OR IGNORE INTO templates (name, spec) VALUES (?, ?)", (name, json.dumps(spec)))
     new_password = None

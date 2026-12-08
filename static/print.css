@@ -1,8 +1,8 @@
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
 body { margin: 0; background: #e9edf3; font: 12pt/1.45 'Source Serif 4', Georgia, serif; color: #000; }
-.toolbar { position: sticky; top: 0; background: #16213e; color: #fff; padding: .6rem 1rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; font-family: 'Atkinson Hyperlegible', system-ui, sans-serif; z-index: 5; }
-.toolbar button { background: #fff; color: #16213e; border: 0; border-radius: 6px; padding: .4rem .9rem; font-weight: 700; cursor: pointer; font: inherit; font-weight: 700; }
+.toolbar { position: sticky; top: 0; background: #202124; color: #f7f7fa; padding: .65rem 1rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; z-index: 5; }
+.toolbar button { background: #f1f6b8; color: #202124; border: 0; border-radius: 999px; padding: .45rem 1rem; cursor: pointer; font: inherit; font-weight: 700; }
 .toolbar label { display: flex; gap: .4rem; align-items: center; font-size: .9rem; }
 .toolbar .hint { font-size: .85rem; opacity: .85; margin-left: auto; }
 .page { background: #fff; max-width: 210mm; margin: 1rem auto; padding: 16mm 16mm 18mm; box-shadow: 0 2px 14px #0003; }
