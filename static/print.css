@@ -1,0 +1,31 @@
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #e9edf3; font: 12pt/1.45 'Source Serif 4', Georgia, serif; color: #000; }
+.toolbar { position: sticky; top: 0; background: #16213e; color: #fff; padding: .6rem 1rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; font-family: 'Atkinson Hyperlegible', system-ui, sans-serif; z-index: 5; }
+.toolbar button { background: #fff; color: #16213e; border: 0; border-radius: 6px; padding: .4rem .9rem; font-weight: 700; cursor: pointer; font: inherit; font-weight: 700; }
+.toolbar label { display: flex; gap: .4rem; align-items: center; font-size: .9rem; }
+.toolbar .hint { font-size: .85rem; opacity: .85; margin-left: auto; }
+.page { background: #fff; max-width: 210mm; margin: 1rem auto; padding: 16mm 16mm 18mm; box-shadow: 0 2px 14px #0003; }
+header.paper-head { border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
+header.paper-head h1 { font-size: 17pt; margin: 0 0 4px; }
+.meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 24px; font-size: 10.5pt; }
+.sec { margin-top: 14px; }
+.sec h2 { font-size: 12.5pt; margin: 0; border-bottom: 1px solid #000; padding-bottom: 2px; }
+.sec .rule { font-size: 10pt; margin: 3px 0 8px; font-style: italic; }
+.q { display: flex; gap: 8px; margin: 0 0 11px; break-inside: avoid; }
+.q .no { min-width: 26px; font-weight: 700; }
+.q .body { flex: 1; }
+.q .text { white-space: pre-wrap; }
+.opts { list-style: none; padding: 0; margin: 4px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; }
+.opts li { display: flex; gap: 6px; }
+.blank { margin-top: 4px; font-size: 10pt; }
+.key { break-before: page; }
+.key table { border-collapse: collapse; width: 100%; font-size: 11pt; }
+.key th, .key td { border: 1px solid #000; padding: 3px 8px; text-align: left; vertical-align: top; }
+.sol { margin: 0 0 8px; break-inside: avoid; font-size: 10.5pt; }
+@media print {
+  body { background: #fff; }
+  .toolbar { display: none; }
+  .page { margin: 0; padding: 0; box-shadow: none; max-width: none; }
+  @page { size: A4; margin: 14mm; }
+}

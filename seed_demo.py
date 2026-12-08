@@ -1,0 +1,382 @@
+"""Load demo data so you can try Paper Desk straight away.
+
+    python3 seed_demo.py
+
+Creates batches A and B, Physics / Chemistry / Mathematics with JEE chapter lists, three demo
+teachers (password: demo-pass-1) and a few hundred generated practice questions for the
+Physics and Mathematics workspaces of Batch A. Safe to run twice: it adds nothing that exists.
+The questions are generated from formulas so the answers are correct, but they are demo content:
+replace them with your own bank.
+"""
+import random
+
+import db
+import engine
+
+rng = random.Random(2026)
+
+CHAPTERS = {
+    "Physics": ["Kinematics", "Laws of Motion", "Work, Energy and Power", "Current Electricity", "Ray Optics",
+                "Rotational Motion", "Gravitation", "Thermodynamics", "Electrostatics", "Magnetism",
+                "Waves and Sound", "Modern Physics"],
+    "Chemistry": ["Mole Concept", "Atomic Structure", "Chemical Bonding", "Thermodynamics (Chemistry)",
+                  "Chemical Equilibrium", "Electrochemistry", "Chemical Kinetics", "Organic: GOC",
+                  "Hydrocarbons", "Coordination Compounds", "p-Block Elements", "Biomolecules"],
+    "Mathematics": ["Quadratic Equations", "Sequences and Series", "Differentiation", "Integration",
+                    "Limits and Continuity", "Probability", "Vectors and 3D", "Matrices and Determinants",
+                    "Conic Sections", "Straight Lines", "Complex Numbers", "Permutations and Combinations"],
+}
+
+
+def num(x):
+    return str(int(x)) if float(x).is_integer() else ("%g" % round(x, 4))
+
+
+def mcq(text, correct, wrongs, difficulty, solution="", unit=""):
+    ws = []
+    for w in wrongs:
+        if w != correct and w not in ws:
+            ws.append(w)
+    step = 1
+    while len(ws) < 3:
+        for cand in (correct + step, correct - step):
+            if cand != correct and cand not in ws and len(ws) < 3:
+                ws.append(cand)
+        step += 1
+    choices = [correct] + ws[:3]
+    rng.shuffle(choices)
+    return {"qtype": "mcq_single", "difficulty": difficulty, "text": text, "solution": solution,
+            "opt_a": num(choices[0]) + unit, "opt_b": num(choices[1]) + unit, "opt_c": num(choices[2]) + unit,
+            "opt_d": num(choices[3]) + unit, "answer": "ABCD"[choices.index(correct)]}
+
+
+def numeric(text, answer, difficulty, solution=""):
+    return {"qtype": "numerical", "difficulty": difficulty, "text": text, "answer": num(answer), "solution": solution}
+
+
+# ---- Physics ----------------------------------------------------------------------------------
+
+def k_mcq1():
+    u, a, t = rng.randint(0, 20), rng.randint(1, 6), rng.randint(2, 10)
+    v = u + a * t
+    return mcq(f"A particle moving at ${u}$ m/s has a uniform acceleration of ${a}$ m/s$^2$ along its velocity. Its speed after ${t}$ s (in m/s) is",
+               v, [u + a, a * t, v + a], 1, "$v = u + at$")
+
+
+def k_mcq2():
+    t = rng.randint(2, 7)
+    return mcq(f"A stone dropped from a tower takes ${t}$ s to reach the ground. Taking $g = 10$ m/s$^2$, the height of the tower (in m) is",
+               5 * t * t, [10 * t * t, 5 * t, 10 * t], 2, "$h = \\tfrac12 g t^2$")
+
+
+def k_mcq3():
+    v1, v2, avg = rng.choice([(20, 30, 24), (40, 60, 48), (30, 45, 36), (10, 15, 12), (60, 90, 72)])
+    return mcq(f"A car covers the first half of a journey at ${v1}$ km/h and the second half at ${v2}$ km/h. Its average speed (in km/h) is",
+               avg, [(v1 + v2) / 2, v1 + v2 - avg, avg + 4], 3, "Average speed over equal distances is the harmonic mean.")
+
+
+def k_num1():
+    u, a, t = rng.randint(2, 12), rng.choice([2, 4, 6, 8]), rng.randint(2, 8)
+    return numeric(f"A body starts with speed ${u}$ m/s and accelerates uniformly at ${a}$ m/s$^2$. The distance covered in ${t}$ s (in m) is",
+                   u * t + a * t * t // 2, 2, "$s = ut + \\tfrac12 a t^2$")
+
+
+def k_num2():
+    a = rng.choice([4, 5, 8, 10])
+    return numeric(f"A car speeds up uniformly from $10$ m/s to $30$ m/s with an acceleration of ${a}$ m/s$^2$. The distance covered (in m) is",
+                   (900 - 100) / (2 * a), 3, "$v^2 = u^2 + 2as$")
+
+
+def l_mcq1():
+    m, a = rng.randint(2, 10), rng.randint(2, 8)
+    return mcq(f"A force acts on a ${m}$ kg block and gives it an acceleration of ${a}$ m/s$^2$. The force (in N) is", m * a, [m + a, m * a * 2, a], 1, "$F = ma$")
+
+
+def l_mcq2():
+    mu, m = rng.choice([0.2, 0.25, 0.4, 0.5]), rng.choice([2, 4, 5, 10, 20])
+    return mcq(f"A ${m}$ kg block rests on a horizontal surface with $\\mu = {mu}$. Taking $g = 10$ m/s$^2$, the limiting friction (in N) is",
+               mu * m * 10, [m * 10, mu * m, mu * 10], 2, "$f = \\mu m g$")
+
+
+def l_mcq3():
+    m1, m2, a = rng.choice([(3, 1, 5), (5, 3, 2.5), (7, 3, 4), (9, 1, 8), (6, 2, 5)])
+    return mcq(f"Masses ${m1}$ kg and ${m2}$ kg hang over a light frictionless pulley (Atwood machine). Taking $g = 10$ m/s$^2$, the acceleration (in m/s$^2$) is",
+               a, [a * 2, a / 2, 10 * m2 / m1], 3, "$a = \\frac{(m_1 - m_2) g}{m_1 + m_2}$")
+
+
+def l_num1():
+    m, a, t = rng.choice([2, 4, 5]), rng.randint(2, 6), rng.randint(2, 6)
+    return numeric(f"A constant force of ${m * a}$ N acts for ${t}$ s on a ${m}$ kg body initially at rest. Its final speed (in m/s) is", a * t, 2, "$v = Ft/m$")
+
+
+def l_num2():
+    L = rng.choice([10, 40, 90, 160])
+    return numeric(f"A block slides from rest down a smooth incline of $30^\\circ$ for a length of ${L}$ m. Taking $g = 10$ m/s$^2$, the time taken (in s) is",
+                   (0.4 * L) ** 0.5, 3, "$a = g\\sin\\theta = 5$, $L = \\tfrac12 a t^2$")
+
+
+def w_mcq1():
+    m, v = rng.choice([2, 4, 6, 10]), rng.randint(2, 10)
+    return mcq(f"The kinetic energy (in J) of a ${m}$ kg body moving at ${v}$ m/s is", m * v * v / 2, [m * v, m * v * v, m * v * v / 4], 1, "$K = \\tfrac12 m v^2$")
+
+
+def w_mcq2():
+    p, t = rng.choice([50, 100, 200, 500]), rng.choice([2, 5, 10, 20])
+    return mcq(f"A machine does ${p * t}$ J of work in ${t}$ s. Its power (in W) is", p, [p * t, p / 2, p * 2], 2, "$P = W/t$")
+
+
+def w_mcq3():
+    v = rng.choice([10, 20, 30, 40])
+    return mcq(f"A car moving at ${v}$ m/s stops after skidding on a road with $\\mu = 0.5$. Taking $g = 10$ m/s$^2$, the skid distance (in m) is",
+               v * v / 10, [v * v / 5, v * v / 20, v / 5], 3, "$d = v^2/(2\\mu g)$")
+
+
+def w_num1():
+    m, h = rng.choice([2, 5, 10, 20]), rng.randint(2, 15)
+    return numeric(f"The work done (in J) in lifting a ${m}$ kg load slowly through ${h}$ m is (take $g = 10$ m/s$^2$)", m * h * 10, 1, "$W = mgh$")
+
+
+def w_num2():
+    k, x = rng.choice([200, 400, 800]), rng.choice([0.1, 0.2, 0.5])
+    return numeric(f"A spring of constant ${k}$ N/m is stretched by ${x}$ m. The energy stored (in J) is", k * x * x / 2, 2, "$U = \\tfrac12 k x^2$")
+
+
+def c_mcq1():
+    i, r = rng.randint(1, 6), rng.choice([2, 5, 10, 20])
+    return mcq(f"A current of ${i}$ A flows through a ${r}$ $\\Omega$ resistor. The potential difference (in V) is", i * r, [i + r, r / i, i * r * 2], 1, "$V = IR$")
+
+
+def c_mcq2():
+    r1, r2, eq = rng.choice([(6, 12, 4), (3, 6, 2), (12, 4, 3), (20, 5, 4), (30, 15, 10)])
+    return mcq(f"Resistors of ${r1}$ $\\Omega$ and ${r2}$ $\\Omega$ are connected in parallel. The equivalent resistance (in $\\Omega$) is", eq, [r1 + r2, (r1 + r2) / 2, abs(r1 - r2)], 2, "$R = \\frac{R_1R_2}{R_1+R_2}$")
+
+
+def c_mcq3():
+    v, r = rng.choice([(220, 110), (220, 220), (220, 440), (220, 55), (12, 6), (12, 12), (12, 24)])
+    return mcq(f"A heater rated for ${v}$ V has a resistance of ${r}$ $\\Omega$. The power it draws (in W) is", v * v / r, [v * r, v / r, v * v / r / 2], 3, "$P = V^2/R$")
+
+
+def c_num1():
+    i, r1, r2 = rng.randint(1, 5), rng.choice([2, 4, 6]), rng.choice([3, 5, 7])
+    return numeric(f"A ${i * (r1 + r2)}$ V battery drives current through ${r1}$ $\\Omega$ and ${r2}$ $\\Omega$ resistors in series. The current (in A) is", i, 1, "$I = V / (R_1 + R_2)$")
+
+
+def c_num2():
+    i, r, t = rng.randint(1, 4), rng.choice([2, 5, 10]), rng.choice([10, 30, 60])
+    return numeric(f"A current of ${i}$ A flows for ${t}$ s through a ${r}$ $\\Omega$ resistor. The heat produced (in J) is", i * i * r * t, 2, "$H = I^2 R t$")
+
+
+def o_mcq1():
+    v, n = rng.choice([(2, 1.5), (2.5, 1.2), (1.5, 2), (3, 1)])
+    return mcq(f"Light travels at ${v}\\times10^8$ m/s in a medium. Taking $c = 3\\times10^8$ m/s, the refractive index is", n, [v, 3 - v, n + 0.5], 1, "$n = c/v$")
+
+
+def o_mcq2():
+    u, f, v = rng.choice([(-30, 20, 60), (-40, 20, 40), (-60, 30, 60), (-20, 10, 20), (-15, 10, 30), (-45, 30, 90)])
+    return mcq(f"A convex lens of focal length ${f}$ cm forms the image of an object placed ${-u}$ cm in front of it. The image distance (in cm) is",
+               v, [-v, f + u, (f - u) / 2], 2, "$\\frac1v - \\frac1u = \\frac1f$")
+
+
+def o_mcq3():
+    n, c = rng.choice([("2", 30), ("\\sqrt{2}", 45), ("\\tfrac{2}{\\sqrt{3}}", 60)])
+    return mcq(f"The refractive index of a medium with respect to air is ${n}$. Its critical angle (in degrees) is", c, [90 - c, 90, 37], 3, "$\\sin C = 1/n$")
+
+
+def o_num1():
+    f = rng.choice([5, 8, 10, 20, 25, 40, 50])
+    return numeric(f"The power (in dioptre) of a lens of focal length ${f}$ cm is", 100 / f, 1, "$P = 100/f(\\text{cm})$")
+
+
+def o_num2():
+    u, f, v = rng.choice([(-30, 20, 60), (-40, 20, 40), (-60, 30, 60), (-15, 10, 30), (-45, 30, 90), (-20, 10, 20)])
+    return numeric(f"A convex lens of focal length ${f}$ cm forms an image of an object ${-u}$ cm away. The magnitude of the magnification is",
+                   v / -u, 3, "$m = v/u$")
+
+
+# ---- Mathematics ------------------------------------------------------------------------------
+
+def q_mcq1():
+    a, k = rng.choice([1, 2, 3]), rng.choice([-4, -3, -2, 2, 3, 4, 5])
+    b, c = -a * k, rng.randint(1, 9)
+    return mcq(f"The sum of the roots of ${a}x^2 {b:+}x {c:+} = 0$ is", k, [-k, k + 1, c], 1, "Sum $= -b/a$")
+
+
+def q_mcq2():
+    a, b, c = rng.randint(1, 4), rng.randint(-8, 8), rng.randint(-5, 5)
+    d = b * b - 4 * a * c
+    return mcq(f"The discriminant of ${a}x^2 {b:+}x {c:+} = 0$ is", d, [b * b + 4 * a * c, b * b - 2 * a * c, -d], 2, "$D = b^2 - 4ac$")
+
+
+def q_mcq3():
+    m = rng.randint(2, 9)
+    return mcq(f"If $x^2 - kx + {m * m} = 0$ has equal roots and $k > 0$, then $k$ is", 2 * m, [m, m * m, 4 * m], 3, "$D = 0 \\Rightarrow k^2 = 4c$")
+
+
+def q_num1():
+    a = rng.choice([1, 2, 3, 4]); p = rng.randint(2, 9)
+    return numeric(f"The product of the roots of ${a}x^2 + 5x + {a * p} = 0$ is", p, 1, "Product $= c/a$")
+
+
+def q_num2():
+    s, p = rng.randint(3, 9), rng.randint(1, 12)
+    return numeric(f"If $\\alpha + \\beta = {s}$ and $\\alpha\\beta = {p}$, find $\\alpha^2 + \\beta^2$.", s * s - 2 * p, 2, "$(\\alpha+\\beta)^2 - 2\\alpha\\beta$")
+
+
+def s_mcq1():
+    a, d, n = rng.randint(1, 9), rng.randint(2, 7), rng.randint(5, 20)
+    return mcq(f"The ${n}$th term of the AP ${a}, {a + d}, {a + 2 * d}, \\dots$ is", a + (n - 1) * d, [a + n * d, a + (n - 2) * d, a * n], 1, "$a_n = a + (n-1)d$")
+
+
+def s_mcq2():
+    a, d, n = rng.randint(1, 6), rng.randint(2, 5), rng.randint(6, 16)
+    return mcq(f"The sum of the first ${n}$ terms of the AP ${a}, {a + d}, {a + 2 * d}, \\dots$ is", n * (2 * a + (n - 1) * d) // 2,
+               [n * (2 * a + n * d) // 2, n * (a + (n - 1) * d), n * a], 2, "$S_n = \\tfrac n2 (2a + (n-1)d)$")
+
+
+def s_mcq3():
+    a, r, s = rng.choice([(4, "\\tfrac12", 8), (6, "\\tfrac13", 9), (10, "\\tfrac12", 20), (8, "\\tfrac23", 24), (12, "\\tfrac13", 18), (5, "\\tfrac12", 10)])
+    return mcq(f"The sum to infinity of the GP with first term ${a}$ and common ratio ${r}$ is", s, [a * 2, s + a, s / 2], 3, "$S_\\infty = a/(1-r)$")
+
+
+def s_num1():
+    a, d, n = rng.randint(2, 8), rng.randint(2, 6), rng.randint(10, 40)
+    return numeric(f"How many terms of the AP ${a}, {a + d}, {a + 2 * d}, \\dots$ are needed to reach the term ${a + (n - 1) * d}$?", n, 2, "$a_n = a + (n-1)d$")
+
+
+def s_num2():
+    n = rng.randint(10, 60)
+    return numeric(f"The sum of the first ${n}$ natural numbers is", n * (n + 1) // 2, 1, "$\\tfrac{n(n+1)}{2}$")
+
+
+def d_mcq1():
+    n, a = rng.randint(3, 6), rng.randint(1, 3)
+    return mcq(f"If $f(x) = x^{n}$, then $f'({a})$ equals", n * a ** (n - 1), [a ** n, n * a ** n, (n - 1) * a ** (n - 1)], 1, "$f'(x) = n x^{n-1}$")
+
+
+def d_mcq2():
+    a, b, c, k = rng.randint(1, 5), rng.randint(-6, 6), rng.randint(1, 9), rng.randint(1, 5)
+    return mcq(f"For $f(x) = {a}x^2 {b:+}x {c:+}$, the value of $f'({k})$ is", 2 * a * k + b, [a * k + b, 2 * a * k, 2 * a * k - b], 2, "$f'(x) = 2ax + b$")
+
+
+def d_mcq3():
+    a, k, c = rng.randint(1, 4), rng.randint(1, 5), rng.randint(10, 30)
+    return mcq(f"The minimum value of ${a}x^2 {-2 * a * k:+}x {c:+}$ is", c - a * k * k, [c + a * k * k, c - 2 * a * k * k, -a * k * k], 3, "At $x = -b/2a$")
+
+
+def d_num1():
+    k, c = rng.randint(1, 5), rng.randint(1, 9)
+    return numeric(f"The slope of the tangent to $y = x^3 + {c}x$ at $x = {k}$ is", 3 * k * k + c, 2, "$y' = 3x^2 + c$")
+
+
+def d_num2():
+    b = rng.choice([4, 6, 8, 10, 12, 14])
+    return numeric(f"The maximum value of $-x^2 + {b}x$ is", b * b // 4, 3, "At $x = b/2$")
+
+
+TRUE_FALSE = {
+    "Kinematics": [("Velocity is a vector quantity.", 1), ("Speed can be negative.", 0), ("Acceleration is the rate of change of velocity.", 1),
+                   ("Displacement is always equal to distance.", 0), ("A body can have zero velocity and non-zero acceleration at an instant.", 1),
+                   ("The area under a velocity-time graph gives displacement.", 1)],
+    "Laws of Motion": [("An object in equilibrium has zero net force.", 1), ("Action and reaction act on the same body.", 0), ("Friction always opposes relative motion.", 1),
+                       ("Mass changes with location.", 0), ("Inertia depends on mass.", 1), ("Momentum is a scalar quantity.", 0)],
+    "Work, Energy and Power": [("Work is a scalar quantity.", 1), ("Power is the rate of doing work.", 1), ("Work done by a centripetal force is non-zero.", 0),
+                               ("Kinetic energy can be negative.", 0), ("A conservative force has zero work over a closed path.", 1), ("The joule is the unit of power.", 0)],
+    "Current Electricity": [("Resistors in series carry the same current.", 1), ("Resistors in parallel have the same potential difference.", 1), ("Resistance does not depend on temperature.", 0),
+                            ("Current is a vector quantity.", 0), ("An ammeter is connected in series.", 1), ("A voltmeter has very low resistance.", 0)],
+    "Ray Optics": [("A concave mirror can form a real image.", 1), ("A convex lens always forms a virtual image.", 0), ("Total internal reflection needs light going from a denser to a rarer medium.", 1),
+                   ("A plane mirror forms a real image.", 0), ("The focal length of a lens depends on the surrounding medium.", 1), ("Violet light has a lower refractive index than red in glass.", 0)],
+    "Quadratic Equations": [("A quadratic has at most two real roots.", 1), ("If $D < 0$ the roots are real.", 0), ("If $D = 0$ the roots are equal.", 1),
+                            ("The sum of the roots is $c/a$.", 0), ("Complex roots of real coefficients occur in conjugate pairs.", 1), ("Every quadratic has two distinct real roots.", 0)],
+    "Sequences and Series": [("The terms of an AP differ by a constant.", 1), ("The terms of a GP differ by a constant.", 0), ("An infinite GP with $|r| < 1$ has a finite sum.", 1),
+                             ("The sum of the first $n$ natural numbers is $n(n+1)/2$.", 1), ("A sequence that is both AP and GP must be constant.", 1), ("Every AP is also a GP.", 0)],
+    "Differentiation": [("The derivative of a constant is zero.", 1), ("$\\frac{d}{dx}(\\sin x) = -\\cos x$.", 0), ("A function differentiable at a point is continuous there.", 1),
+                        ("A continuous function is always differentiable.", 0), ("$\\frac{d}{dx}(e^x) = e^x$.", 1), ("At a local maximum, $f'(x) = 0$ for a differentiable $f$.", 1)],
+}
+
+GENERATORS = {
+    "Kinematics": ([k_mcq1, k_mcq2, k_mcq3], [k_num1, k_num2]),
+    "Laws of Motion": ([l_mcq1, l_mcq2, l_mcq3], [l_num1, l_num2]),
+    "Work, Energy and Power": ([w_mcq1, w_mcq2, w_mcq3], [w_num1, w_num2]),
+    "Current Electricity": ([c_mcq1, c_mcq2, c_mcq3], [c_num1, c_num2]),
+    "Ray Optics": ([o_mcq1, o_mcq2, o_mcq3], [o_num1, o_num2]),
+    "Quadratic Equations": ([q_mcq1, q_mcq2, q_mcq3], [q_num1, q_num2]),
+    "Sequences and Series": ([s_mcq1, s_mcq2, s_mcq3], [s_num1, s_num2]),
+    "Differentiation": ([d_mcq1, d_mcq2, d_mcq3], [d_num1, d_num2]),
+}
+
+
+def multi(topic, k):
+    chosen = rng.sample(TRUE_FALSE[topic], 4)
+    if not any(t for _, t in chosen) or all(t for _, t in chosen):
+        return None
+    opts = [s for s, _ in chosen]
+    answer = ",".join("ABCD"[i] for i, (_, t) in enumerate(chosen) if t)
+    return {"qtype": "mcq_multi", "difficulty": rng.choice([2, 2, 3]), "text": f"Which of the following statements on {topic} are correct? (demo set {k})",
+            "opt_a": opts[0], "opt_b": opts[1], "opt_c": opts[2], "opt_d": opts[3], "answer": answer,
+            "solution": "Check each statement against the definition."}
+
+
+def fill(conn, ws_id, topic_ids, n_mcq=14, n_num=8, n_multi=5):
+    added = 0
+    for topic, (mcqs, nums) in GENERATORS.items():
+        if topic not in topic_ids:
+            continue
+        plan = [(mcqs, n_mcq), (nums, n_num)]
+        for gens, target in plan:
+            made, tries = 0, 0
+            while made < target and tries < target * 40:
+                tries += 1
+                q = gens[tries % len(gens)]()
+                q["topic_id"] = topic_ids[topic]
+                try:
+                    engine.add_question(conn, ws_id, q)
+                    made += 1
+                    added += 1
+                except engine.EngineError:
+                    pass
+        made, tries = 0, 0
+        while made < n_multi and tries < 200:
+            tries += 1
+            q = multi(topic, made + 1)
+            if not q:
+                continue
+            q["topic_id"] = topic_ids[topic]
+            try:
+                engine.add_question(conn, ws_id, q)
+                made += 1
+                added += 1
+            except engine.EngineError:
+                pass
+    return added
+
+
+def main():
+    conn = db.connect()
+    db.init_db(conn)
+    for name in ("Batch A", "Batch B"):
+        conn.execute("INSERT OR IGNORE INTO batches (name) VALUES (?)", (name,))
+    topic_ids = {}
+    for subject, chapters in CHAPTERS.items():
+        conn.execute("INSERT OR IGNORE INTO subjects (name) VALUES (?)", (subject,))
+        sid = conn.execute("SELECT id FROM subjects WHERE name = ?", (subject,)).fetchone()["id"]
+        for ch in chapters:
+            conn.execute("INSERT OR IGNORE INTO topics (subject_id, name) VALUES (?, ?)", (sid, ch))
+            topic_ids[ch] = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ?", (sid, ch)).fetchone()["id"]
+    demo = [("phys.a", "Ravi Sharma", "Physics", "Batch A"), ("maths.a", "Meera Iyer", "Mathematics", "Batch A"),
+            ("phys.b", "Anil Kulkarni", "Physics", "Batch B")]
+    for username, name, subject, batch in demo:
+        row = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        uid = row["id"] if row else db.create_user(conn, username, name, "demo-pass-1", "teacher")
+        sid = conn.execute("SELECT id FROM subjects WHERE name = ?", (subject,)).fetchone()["id"]
+        bid = conn.execute("SELECT id FROM batches WHERE name = ?", (batch,)).fetchone()["id"]
+        conn.execute("INSERT OR IGNORE INTO workspaces (teacher_id, subject_id, batch_id) VALUES (?, ?, ?)", (uid, sid, bid))
+        ws = conn.execute("SELECT id FROM workspaces WHERE subject_id = ? AND batch_id = ?", (sid, bid)).fetchone()["id"]
+        has = conn.execute("SELECT COUNT(*) FROM questions WHERE workspace_id = ?", (ws,)).fetchone()[0]
+        if batch == "Batch A" and not has:
+            print(f"{subject} / {batch}: added {fill(conn, ws, {c: topic_ids[c] for c in CHAPTERS[subject]})} demo questions")
+    conn.commit()
+    print("Demo teachers: phys.a, maths.a, phys.b   password: demo-pass-1")
+
+
+if __name__ == "__main__":
+    main()

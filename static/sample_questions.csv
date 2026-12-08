@@ -1,0 +1,4 @@
+topic,type,difficulty,question,option_a,option_b,option_c,option_d,answer,solution
+Kinematics,single,easy,"A car accelerates from rest at $2$ m/s$^2$ for $5$ s. Its final speed (in m/s) is",5,10,15,20,B,v = u + at
+Kinematics,multiple,medium,Which of the following are vector quantities?,Speed,Velocity,Displacement,Distance,"B,C",Vectors have direction.
+Kinematics,numerical,hard,"A stone is dropped from a tower and takes $4$ s to reach the ground. Taking $g=10$ m/s$^2$, the height of the tower (in m) is",,,,,80,h = (1/2) g t^2
