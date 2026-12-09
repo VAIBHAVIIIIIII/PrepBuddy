@@ -342,3 +342,48 @@ progress.read { width: 100%; height: .75rem; accent-color: var(--accent); }
 [data-theme="dark"] .hero { background: linear-gradient(160deg, #3b3425 0%, #2c2719 60%, #221e15 100%);
   border: 1px solid rgba(249, 230, 168, .18); box-shadow: 0 34px 70px -46px #000; }
 [data-theme="dark"] .hero-stat { background: rgba(253, 247, 230, .1); border-color: rgba(249, 230, 168, .2); }
+
+/* ---------- phones: no sideways scroll, compact header ---------- */
+@media (max-width: 720px) {
+  main { padding: 1.2rem 1rem 3rem; }
+  .top-in { padding: .6rem 1rem; gap: .4rem .5rem; }
+  .top button { font-size: .8rem; padding: .3rem .7rem; }
+  .top .icon-btn { width: 2.1rem; height: 2.1rem; }
+  .card, .step { overflow-x: auto; }
+  .card table, .step table { min-width: 34rem; }
+  .hero-stat { min-width: 0; flex: 1 1 6rem; }
+  .section-head h2 { flex: 1 1 100%; }
+  .crumbs { margin-top: .2rem; }
+}
+@media (max-width: 560px) {
+  .top .who { display: none; }
+  .top-in { flex-wrap: nowrap; }
+  .top .brand { margin-right: auto; }
+  .hero { padding: 1.4rem 1.2rem; border-radius: 24px; }
+  .hero h1 { font-size: 1.55rem; }
+  .hero-stat { padding: .55rem .7rem; }
+  .hero-stat b { font-size: 1.2rem; }
+  .hero-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .tabs { width: 100%; }
+  .tabs a { padding: .45rem .8rem; font-size: .85rem; }
+}
+
+/* phone header: keep labels on one line and let the controls drop to a second row */
+@media (max-width: 720px) {
+  .top-in { flex-wrap: wrap; row-gap: .45rem; }
+  .brand, .top button { white-space: nowrap; }
+  .hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+  .hero-stat { min-width: 0; padding: .6rem .65rem; }
+  .hero-stat b { font-size: 1.25rem; }
+  .hero-stat span { font-size: .7rem; }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  .tabs a { white-space: nowrap; }
+}
+@media (max-width: 560px) {
+  .top-in { flex-wrap: wrap; }
+  .top .who { display: inline; margin-left: auto; }
+}
+@media (max-width: 720px) {
+  .tabs { scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+}
