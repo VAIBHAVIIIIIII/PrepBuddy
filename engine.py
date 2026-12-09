@@ -124,10 +124,11 @@ def _insert_question(conn, ws_id, q):
     try:
         cur = conn.execute(
             """INSERT INTO questions (workspace_id, topic_id, qtype, difficulty, difficulty_auto, text, text_key,
-               opt_a, opt_b, opt_c, opt_d, answer, solution)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               opt_a, opt_b, opt_c, opt_d, answer, solution, source, source_ref)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], text_key(q["text"]),
-             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"]))
+             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"],
+             "pyq" if q.get("source") == "pyq" else "new", str(q.get("source_ref") or "")[:200]))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("This question is already in the bank.")
@@ -200,9 +201,10 @@ def delete_question(conn, ws_id, qid):
     conn.execute("DELETE FROM questions WHERE id = ?", (qid,))
 
 
-def import_csv(conn, ws_id, csv_text):
+def import_csv(conn, ws_id, csv_text, source="new", source_ref=""):
     """Bulk import. Columns: topic, type, difficulty, question, option_a..option_d, answer, solution.
-    Returns {added, skipped, errors:[{row, error}]}. Each row is independent."""
+    Optional columns source (new or pyq) and source_ref (for example "JEE Main 2023 Jan 25 shift 1")
+    override the defaults given here. Returns {added, errors:[{row, error}]}. Each row is independent."""
     ws = workspace_row(conn, ws_id)
     reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     if not reader.fieldnames:
@@ -221,7 +223,11 @@ def import_csv(conn, ws_id, csv_text):
                 "opt_a": get(row, "option_a"), "opt_b": get(row, "option_b"),
                 "opt_c": get(row, "option_c"), "opt_d": get(row, "option_d")}
         try:
-            pending.append((number, clean_question(conn, ws, data, allow_auto=True)))
+            q = clean_question(conn, ws, data, allow_auto=True)
+            row_source = get(row, "source").lower()
+            q["source"] = "pyq" if (row_source or source) == "pyq" else "new"
+            q["source_ref"] = get(row, "source_ref") or source_ref
+            pending.append((number, q))
         except EngineError as exc:
             errors.append({"row": number, "error": str(exc)})
 

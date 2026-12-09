@@ -6,6 +6,7 @@ Set GEMINI_API_KEY in the environment to turn this on. GEMINI_MODEL overrides th
 Nothing here stores or logs the key: it is read from the environment on every call and sent
 only to generativelanguage.googleapis.com.
 """
+import base64
 import json
 import os
 import re
@@ -15,6 +16,8 @@ import urllib.request
 API_ROOT = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 TIMEOUT = 30
+EXTRACT_TIMEOUT = 120  # reading pages takes longer than tagging
+EXTRACT_MAX_TOKENS = 16384
 CHUNK = 16  # questions per API call
 LEVELS = {"easy": 1, "medium": 2, "hard": 3}
 QTYPE_LABEL = {"mcq_single": "single correct MCQ", "mcq_multi": "multiple correct MCQ",
@@ -78,21 +81,26 @@ def _json_blob(text):
     return text
 
 
-def _call(prompt):
+def _call(prompt, system=SYSTEM, inline=None, timeout=TIMEOUT, max_tokens=None):
+    """One generateContent call. inline = {"mimeType": ..., "data": <base64>} sends a file with the prompt."""
     key = api_key()
     if not key:
         raise AiError("No Gemini API key is set. Add GEMINI_API_KEY to this deployment.")
     url = f"{API_ROOT}/{model_name()}:generateContent"
+    parts = ([{"inlineData": inline}] if inline else []) + [{"text": prompt}]
+    config = {"responseMimeType": "application/json"}
+    if max_tokens:
+        config["maxOutputTokens"] = max_tokens
     payload = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json"},
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": config,
     }
     request = urllib.request.Request(
         url, data=json.dumps(payload).encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json", "x-goog-api-key": key})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = ""
@@ -159,3 +167,99 @@ def tag_questions(subject, items):
         batch = items[start:start + CHUNK]
         results.extend(_parse(_call(_prompt(subject, batch)), len(batch)))
     return results
+
+
+# ----------------------------------------------------------------------------------------------
+# Reading question pages (PDF chunks and photos)
+# ----------------------------------------------------------------------------------------------
+
+SYSTEM_EXTRACT = """You read pages from Indian JEE (Main and Advanced) question papers and coaching material and
+copy every complete question into structured data for a question bank.
+
+Rules:
+- Copy the question text faithfully. Write all mathematics in LaTeX between single dollar signs, for example
+  $v = u + at$ or $\\frac{1}{2}mv^2$. Chemistry formulas and units go in LaTeX too when they need sub- or superscripts.
+- Skip headings, general instructions, page numbers, advertisements, and any question that is cut off at the
+  edge of the page. Do not repeat a question.
+- type is one of: mcq_single (four options, exactly one correct), mcq_multi (four options, one or more correct),
+  numerical (the answer is a number and there are no options).
+- options: exactly four strings for A, B, C, D without the letter label. Use [] for numerical questions.
+- answer: fill it only when the page itself shows the correct answer (an answer key, a marked option, a printed
+  solution). Use letters like "B" or "A,C" for MCQs and a plain number for numerical questions. Otherwise use "".
+  Never solve a question yourself to fill the answer in.
+- solution: the short printed solution if the page has one, otherwise "".
+- topic: choose exactly one name from the allowed topics in the prompt and copy it exactly. Use "" if none fits.
+- difficulty: easy, medium or hard, judged for a well-prepared JEE aspirant: easy is one direct step, medium is two
+  or three steps, hard combines several concepts or has a trap.
+- has_figure: true when the question depends on a diagram, graph, circuit or figure that the text cannot carry.
+  Describe it in a few words in figure_note.
+
+Reply with JSON only."""
+
+PROMPT_EXTRACT = """Subject: {subject}
+Allowed topics:
+{topics}
+
+Copy every complete question on the attached pages. Reply with JSON only, in this shape:
+{{"questions":[{{"text":"","type":"mcq_single","options":["","","",""],"answer":"","solution":"","topic":"","difficulty":"medium","has_figure":false,"figure_note":""}}]}}"""
+
+
+def _salvage_questions(text):
+    """Pull every complete question object out of a reply that was cut off or is slightly malformed."""
+    start = text.find("[", text.find("questions") if "questions" in text else 0)
+    if start < 0:
+        return []
+    decoder, pos, rows = json.JSONDecoder(), start + 1, []
+    while pos < len(text):
+        brace = text.find("{", pos)
+        if brace < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+        except ValueError:
+            break
+        if isinstance(obj, dict):
+            rows.append(obj)
+        pos = end
+    return rows
+
+
+def parse_extracted(text):
+    """Turn Gemini's reply into a list of plain question dicts. Never raises on a bad row."""
+    try:
+        data = json.loads(_json_blob(text))
+        rows = data.get("questions") if isinstance(data, dict) else data
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list):
+        rows = _salvage_questions(text or "")
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not str(row.get("text", "")).strip():
+            continue
+        options = row.get("options") if isinstance(row.get("options"), list) else []
+        options = [re.sub(r"^\(?[A-Da-d][\).:]\s+", "", str(o).strip()) for o in options][:4]
+        options += [""] * (4 - len(options))
+        out.append({
+            "text": str(row["text"]).strip(),
+            "qtype": str(row.get("type") or row.get("qtype") or "").strip().lower(),
+            "options": options,
+            "answer": str(row.get("answer") or "").strip(),
+            "solution": str(row.get("solution") or "").strip(),
+            "topic": str(row.get("topic") or "").strip(),
+            "difficulty": str(row.get("difficulty") or "").strip().lower(),
+            "has_figure": bool(row.get("has_figure")),
+            "figure_note": str(row.get("figure_note") or "").strip()[:200],
+        })
+    return out
+
+
+def extract_questions(subject, topics, mime, data):
+    """Read one PDF chunk or photo and return the questions on it (see parse_extracted)."""
+    if not enabled():
+        raise AiError("No Gemini API key is set. Add GEMINI_API_KEY to this deployment.")
+    prompt = PROMPT_EXTRACT.format(subject=subject or "the subject",
+                                   topics="\n".join("- " + t for t in topics) or "- (none)")
+    inline = {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}
+    text = _call(prompt, system=SYSTEM_EXTRACT, inline=inline, timeout=EXTRACT_TIMEOUT, max_tokens=EXTRACT_MAX_TOKENS)
+    return parse_extracted(text)

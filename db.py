@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS questions (
     difficulty INTEGER NOT NULL CHECK (difficulty BETWEEN 1 AND 3),
     -- 1 = the stored difficulty was tagged by Gemini, 0 = chosen by the teacher
     difficulty_auto INTEGER NOT NULL DEFAULT 0,
+    -- where the question came from: 'new' = written by the teacher, 'pyq' = a past-year paper
+    source TEXT NOT NULL DEFAULT 'new',
+    source_ref TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     text_key TEXT NOT NULL,
     opt_a TEXT NOT NULL DEFAULT '',
@@ -98,6 +101,27 @@ CREATE TABLE IF NOT EXISTS paper_items (
     topic_id INTEGER NOT NULL,
     part TEXT NOT NULL DEFAULT 'cur' CHECK (part IN ('cur', 'next'))
 );
+-- An upload (PDF or photos) being read and reviewed. Nothing reaches the bank until the teacher saves it.
+CREATE TABLE IF NOT EXISTS import_batches (
+    id INTEGER PRIMARY KEY,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('pdf', 'photos')),
+    name TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'new',
+    source_ref TEXT NOT NULL DEFAULT '',
+    pages INTEGER NOT NULL DEFAULT 0,
+    chunks INTEGER NOT NULL DEFAULT 0,
+    done_chunks TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+CREATE TABLE IF NOT EXISTS staged_questions (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+    chunk INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'saved', 'skipped'))
+);
+CREATE INDEX IF NOT EXISTS idx_staged_batch ON staged_questions (batch_id, status);
 CREATE TABLE IF NOT EXISTS paper_replacements (
     id INTEGER PRIMARY KEY,
     paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
@@ -179,6 +203,10 @@ def migrate(conn):
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
     if "difficulty_auto" not in columns:
         conn.execute("ALTER TABLE questions ADD COLUMN difficulty_auto INTEGER NOT NULL DEFAULT 0")
+    if "source" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN source TEXT NOT NULL DEFAULT 'new'")
+    if "source_ref" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''")
 
 
 def init_db(conn):

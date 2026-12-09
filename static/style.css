@@ -234,3 +234,25 @@ dialog::backdrop { background: #15161a99; backdrop-filter: blur(2px); }
 @media (prefers-reduced-motion: no-preference) {
   .btn, .tabs a, .topic-pick { transition: background .15s, border-color .15s, color .15s; }
 }
+
+
+/* add questions: choose how, upload progress, review */
+.choice-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; }
+.choice { text-align: left; display: flex; flex-direction: column; gap: .3rem; padding: 1.1rem 1.2rem; border: 1px solid var(--line-strong);
+  background: var(--paper); color: var(--ink); border-radius: var(--radius); cursor: pointer; font: inherit; }
+.choice strong { font-size: 1.02rem; }
+.choice:hover { background: var(--mist); border-color: transparent; }
+.choice[aria-pressed=true] { background: var(--lemon); color: var(--lemon-ink); border-color: transparent; }
+.choice[aria-pressed=true] .muted { color: inherit; opacity: .8; }
+.thumbs { display: flex; gap: .6rem; flex-wrap: wrap; }
+.thumb { position: relative; width: 96px; height: 124px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line-strong); background: var(--page); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb button { position: absolute; top: 4px; right: 4px; padding: 0 .5rem; }
+progress.read { width: 100%; height: .75rem; accent-color: var(--ink); }
+.rv { border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.3rem; background: var(--paper); }
+.rv.bad { border-color: var(--danger); }
+.rv-head { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-bottom: .8rem; }
+.rv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; }
+.rv-source img { display: block; max-height: 84px; max-width: 140px; border-radius: 12px; border: 1px solid var(--line); }
+.chip.warn { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+@media (max-width: 860px) { .choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rv-grid { grid-template-columns: 1fr; } }

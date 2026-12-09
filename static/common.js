@@ -38,6 +38,41 @@ async function api(method, url, body) {
   return data;
 }
 
+// Send a file as the raw request body. The custom header is what the server checks to know the
+// upload came from these screens.
+async function uploadFile(url, blob) {
+  const res = await fetch(url, { method: 'POST', credentials: 'same-origin',
+    headers: { 'X-Paper-Desk': '1', 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* empty body */ }
+  if (!res.ok) {
+    const err = new Error(data.error || 'The upload failed.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// Phone photos are several MB. Shrink to 1800 px on the long side before upload: plenty to read maths,
+// quick on mobile data, and well inside the free Gemini limits.
+async function shrinkPhoto(file, maxSide = 1800) {
+  let bitmap;
+  try { bitmap = await createImageBitmap(file); } catch (e) {
+    throw new Error('"' + (file.name || 'This picture') + '" could not be read. Use a JPEG or PNG photo.');
+  }
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  if (bitmap.close) bitmap.close();
+  return new Promise((resolve, reject) => canvas.toBlob(
+    (b) => (b ? resolve(b) : reject(new Error('Could not prepare the photo.'))), 'image/jpeg', 0.85));
+}
+
+// replaceChildren / append turn a null argument into the text "null", so null and false are dropped here.
+function put(el, ...nodes) { el.replaceChildren(...nodes.flat(Infinity).filter((n) => n != null && n !== false)); }
+
 // Build DOM without innerHTML so question text can never inject markup.
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);

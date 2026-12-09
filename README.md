@@ -2,14 +2,16 @@
 
 A web app for a JEE coaching institute. Each subject teacher keeps a private question bank for their
 batch, picks topics and a paper format, and Paper Desk builds a balanced paper that avoids repeating
-questions. Phase 1 of the plan: workspaces and logins, question bank, paper formats, generator with the
-no-repeat rule, replace-a-question, print/PDF export. PDF/Word extraction is Phase 2.
+questions. Phase 1: workspaces and logins, question bank, paper formats, generator with the no-repeat
+rule, replace-a-question, print/PDF export. Phase 2: add questions from a PDF or a photo, read by Gemini
+and reviewed by the teacher before they enter the bank.
 
 ## Run it
 
-Needs Python 3.9 or newer. No packages to install.
+Needs Python 3.9 or newer. The app itself needs no packages. Reading PDFs needs one small one:
 
-    export GEMINI_API_KEY=... # optional: turns on Gemini difficulty tagging
+    pip install pypdf         # splits a PDF into a few pages per Gemini call
+    export GEMINI_API_KEY=... # turns on Gemini: difficulty tags, and reading PDFs and photos
     python3 seed_demo.py     # optional: demo teachers and a few hundred practice questions
     python3 server.py        # http://127.0.0.1:8000
 
@@ -36,6 +38,52 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
   Gemini API reads the question and tags it (`difficulty_auto` records where a level came from).
   "Tag difficulties with AI" on the Questions tab tags a whole existing bank, and a CSV row with an
   empty difficulty column is tagged on import.
+
+## Adding questions
+
+"Add questions" opens with four choices: upload a PDF, capture a photo, import a CSV, or type one question.
+
+- **PDF.** Typed or scanned, up to 40 MB and 400 pages. The server cuts it into groups of 3 pages and sends
+  each group to Gemini, which copies out every complete question with its formulas as LaTeX, and suggests a
+  topic (from this subject's topic list), a type and a difficulty. Gemini reads the page itself, so a typed
+  PDF and a scan are handled the same way.
+- **Photo.** On a phone the first button opens the camera. Pictures are shrunk to 1800 px in the browser
+  before upload. One photo per page works best: flat, well lit, edges in view.
+- **Review.** Everything lands on a review screen first, with the source pages beside it. The teacher fixes
+  anything, fills in missing answers, and saves the ones they trust. Nothing enters the bank without that.
+  A question is not pre-selected when the pages showed no answer, when no topic matched, or when it is
+  already in the bank. Gemini is told never to solve a question to fill in an answer, so a missing answer
+  stays empty for the teacher.
+- **PYQ or your own.** Each upload is marked "my own questions" or "past-year paper (PYQ)" with an optional
+  note such as "JEE Main 2023, 25 Jan, shift 1". The bank can be filtered by it.
+- **Unfinished uploads** stay on the Add screen for 30 days: reading can be resumed ("Read the rest") and
+  reviewing can be done in several sittings.
+
+Limits to know about:
+
+- **Figures are not stored yet.** A question that depends on a diagram is flagged "Has a figure". Check that
+  the text still makes sense, or skip it. Figure support is the next piece of work.
+- **Always check formulas and options.** Gemini can misread a scan; the review step exists for that.
+- **Free tier.** Gemini's free tier has per-minute and per-day limits, and Google may use free-tier content to
+  improve its products (check the current terms). When the per-minute limit is hit, the screen waits 30
+  seconds and retries up to 4 times. Switching to a paid key later needs no code change.
+- A request to Gemini can take up to two minutes. If you put a reverse proxy in front, raise its timeout.
+
+## Where the questions live, and backups
+
+The live store is the SQLite database (`data/paper_desk.db`): fast to query, one file, nothing to run.
+GitHub is not used as the live store, because question states change with every paper and teachers edit at
+the same time. Use it for backups and for loading past-year papers instead.
+
+- `python3 tools/import_questions.py --list` shows workspace ids. `--workspace 3 --file pyq.csv --source pyq
+  --ref "JEE Main 2019 to 2024"` loads a CSV (the same columns as the web import) into one workspace.
+- `python3 tools/backup_export.py --out backups` writes `questions.json` and one CSV per workspace. Commit
+  that folder to a **private** repository on a schedule (a cron job or Task Scheduler entry running the
+  export, then `git add`, `git commit`, `git push`). The CSVs can be re-imported to restore a bank.
+- Do not commit the database file or `data/uploads`: they hold password hashes and your unreviewed
+  uploads. `.gitignore` covers both. If `data/paper_desk.db` is already in your repository, remove it
+  with `git rm --cached data/paper_desk.db` and change the admin password.
+- For a copy of the database file itself: `python3 tools/backup_export.py --db-copy /safe/place/paper_desk.db`.
 
 ## The rules the generator follows
 
@@ -72,14 +120,16 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
 
     server.py       HTTP server and API
     engine.py       generation, no-repeat cycles, replace and finalize rules
-    ai.py           Gemini difficulty tagging (basic generateContent call)
+    ai.py           Gemini calls: difficulty tagging and reading PDF pages and photos
+    imports.py      uploads: PDF splitting, staging, review and save
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
     static/         the screens (index.html, app.js, print.html, print.js, style.css)
+    tools/          backup_export.py, import_questions.py
     tests/          python3 -m unittest discover tests
 
-## Next phases
+## Next
 
-- Phase 2: upload PDF/Word (typed or scanned), AI reads each page, suggests topic and difficulty, teacher
-  reviews and approves before questions enter the bank.
-- Phase 3: paper history and usage stats, optional merge of subject sections into one full paper.
+- Figures: crop diagrams from the pages, store them as image files and show them on papers.
+- Word (.docx) uploads, and a switch of AI provider (Claude Haiku or another model) if the free tier is too tight.
+- Paper history and usage stats, and an optional merge of subject sections into one full paper.

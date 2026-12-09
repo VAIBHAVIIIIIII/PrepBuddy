@@ -19,10 +19,12 @@ from urllib.parse import parse_qs, urlparse
 import ai
 import db
 import engine
+import imports
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 SESSION_TTL = 12 * 3600
 MAX_BODY = 8 * 1024 * 1024
+RAW_MAX = imports.MAX_PDF_BYTES  # largest file upload (a PDF)
 SECURE_COOKIE = os.environ.get("PAPER_DESK_SECURE") == "1"
 
 
@@ -33,18 +35,25 @@ class ApiError(Exception):
 
 
 class Ctx:
-    def __init__(self, conn, user, body, query):
-        self.conn, self.user, self.body, self.query = conn, user, body, query
+    def __init__(self, conn, user, body, query, raw=b""):
+        self.conn, self.user, self.body, self.query, self.raw = conn, user, body, query, raw
         self.cookie = None  # ("set", token) or ("clear", None)
+
+
+class Raw:
+    """A file sent back as it is (an uploaded page shown in the review screen)."""
+    def __init__(self, ctype, data):
+        self.ctype, self.data = ctype, data
 
 
 ROUTES = []
 
 
-def route(method, pattern, role="any"):
-    """role: None = public, 'any' = signed in, 'admin' or 'teacher' = that role only."""
+def route(method, pattern, role="any", raw=False):
+    """role: None = public, 'any' = signed in, 'admin' or 'teacher' = that role only.
+    raw=True: the request body is a file (bytes), not JSON."""
     def deco(fn):
-        ROUTES.append((method, re.compile("^" + pattern + "$"), role, fn))
+        ROUTES.append((method, re.compile("^" + pattern + "$"), role, fn, raw))
         return fn
     return deco
 
@@ -62,7 +71,7 @@ def need(body, key, label=None):
 
 def question_json(r):
     return {"id": r["id"], "topic_id": r["topic_id"], "topic": r["topic"], "qtype": r["qtype"],
-            "difficulty": r["difficulty"], "difficulty_auto": r["difficulty_auto"], "text": r["text"],
+            "difficulty": r["difficulty"], "difficulty_auto": r["difficulty_auto"], "source": r["source"], "source_ref": r["source_ref"], "text": r["text"],
             "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]], "answer": r["answer"],
             "solution": r["solution"], "status": r["status"], "aside_count": r["aside_count"],
             "times_used": r["times_used"]}
@@ -396,7 +405,7 @@ def ws_questions(ctx, ws):
     ws = own_workspace(ctx, ws)
     q = ctx.query
     where, args = ["q.workspace_id = ?"], [ws]
-    for key, col in (("topic", "q.topic_id"), ("qtype", "q.qtype"), ("status", "q.status"), ("difficulty", "q.difficulty")):
+    for key, col in (("topic", "q.topic_id"), ("qtype", "q.qtype"), ("status", "q.status"), ("difficulty", "q.difficulty"), ("source", "q.source")):
         if q.get(key, [""])[0]:
             where.append(f"{col} = ?")
             args.append(q[key][0])
@@ -435,7 +444,8 @@ def ws_delete_question(ctx, ws, qid):
 @route("POST", r"/api/ws/(\d+)/import", role="teacher")
 def ws_import(ctx, ws):
     ws = own_workspace(ctx, ws)
-    return engine.import_csv(ctx.conn, ws, str(ctx.body.get("csv", "")))
+    return engine.import_csv(ctx.conn, ws, str(ctx.body.get("csv", "")),
+                             "pyq" if ctx.body.get("source") == "pyq" else "new", str(ctx.body.get("source_ref") or "")[:200])
 
 
 @route("GET", r"/api/ws/(\d+)/stats", role="teacher")
@@ -525,12 +535,95 @@ def paper_discard(ctx, pid):
 
 
 # ----------------------------------------------------------------------------------------------
+# Teacher routes: reading PDFs and photos
+# ----------------------------------------------------------------------------------------------
+
+def batch_for(ctx, batch_id):
+    """An upload is reachable only by the teacher who owns its workspace."""
+    row = ctx.conn.execute(
+        "SELECT b.id FROM import_batches b JOIN workspaces w ON w.id = b.workspace_id "
+        "WHERE b.id = ? AND w.teacher_id = ?", (int(batch_id), ctx.user["id"])).fetchone()
+    if not row:
+        raise ApiError(404, "Upload not found.")
+    return int(batch_id)
+
+
+@route("GET", r"/api/ws/(\d+)/imports", role="teacher")
+def ws_imports(ctx, ws):
+    ws = own_workspace(ctx, ws)
+    return {"imports": imports.open_batches(ctx.conn, ws)}
+
+
+@route("POST", r"/api/ws/(\d+)/imports", role="teacher")
+def ws_new_import(ctx, ws):
+    ws = own_workspace(ctx, ws)
+    b = ctx.body
+    return {"batch_id": imports.new_batch(ctx.conn, ws, b.get("kind"), b.get("name"), b.get("source"), b.get("source_ref"))}
+
+
+@route("POST", r"/api/imports/(\d+)/file", role="teacher", raw=True)
+def import_file(ctx, bid):
+    bid = batch_for(ctx, bid)
+    data = ctx.raw
+    if not data:
+        raise ApiError(400, "The file is empty.")
+    if imports.get_batch(ctx.conn, bid)["kind"] == "pdf":
+        return imports.add_pdf(ctx.conn, bid, data)
+    if len(data) > imports.MAX_IMAGE_BYTES:
+        raise ApiError(413, "That photo is too large.")
+    return imports.add_image(ctx.conn, bid, data)
+
+
+@route("POST", r"/api/imports/(\d+)/extract", role="teacher")
+def import_extract(ctx, bid):
+    bid = batch_for(ctx, bid)
+    try:
+        chunk = int(ctx.body.get("chunk"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Say which page group to read.")
+    return imports.extract_chunk(ctx.conn, bid, chunk)
+
+
+@route("GET", r"/api/imports/(\d+)", role="teacher")
+def import_detail(ctx, bid):
+    return imports.batch_detail(ctx.conn, batch_for(ctx, bid))
+
+
+@route("GET", r"/api/imports/(\d+)/source/(\d+)", role="teacher")
+def import_source(ctx, bid, chunk):
+    path, mime = imports.chunk_path(batch_for(ctx, bid), int(chunk))
+    if not path:
+        raise ApiError(404, "That page is no longer stored.")
+    with open(path, "rb") as fh:
+        return Raw(mime or "application/octet-stream", fh.read())
+
+
+@route("POST", r"/api/imports/(\d+)/save", role="teacher")
+def import_save(ctx, bid):
+    items = ctx.body.get("items")
+    if not isinstance(items, list) or len(items) > 200:
+        raise ApiError(400, "Send between 1 and 200 questions to save.")
+    return {"results": imports.save_items(ctx.conn, batch_for(ctx, bid), items)}
+
+
+@route("POST", r"/api/imports/(\d+)/skip", role="teacher")
+def import_skip(ctx, bid):
+    return imports.skip_items(ctx.conn, batch_for(ctx, bid), ctx.body.get("ids") or [])
+
+
+@route("DELETE", r"/api/imports/(\d+)", role="teacher")
+def import_discard(ctx, bid):
+    imports.discard_batch(ctx.conn, batch_for(ctx, bid))
+    return {"ok": True}
+
+
+# ----------------------------------------------------------------------------------------------
 # HTTP plumbing
 # ----------------------------------------------------------------------------------------------
 
 CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
-       "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com data:; img-src 'self' data:; "
+       "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com data:; img-src 'self' data: blob:; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
@@ -598,27 +691,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self, method, path, query):
         match = None
-        for m, pattern, role, fn in ROUTES:
+        for m, pattern, role, fn, is_raw in ROUTES:
             if m == method and pattern.match(path):
-                match = (pattern.match(path), role, fn)
+                match = (pattern.match(path), role, fn, is_raw)
                 break
         if not match:
             raise ApiError(404, "Not found.")
-        mt, role, fn = match
-        body = {}
+        mt, role, fn, is_raw = match
+        body, raw_body = {}, b""
         if method != "GET":
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                raise ApiError(413, "That request is too large.")
-            if "application/json" not in (self.headers.get("Content-Type") or ""):
-                raise ApiError(415, "Send JSON.")
-            raw = self.rfile.read(length) if length else b""
-            try:
-                body = json.loads(raw or b"{}")
-            except ValueError:
-                raise ApiError(400, "The request body is not valid JSON.")
-            if not isinstance(body, dict):
-                raise ApiError(400, "The request body must be a JSON object.")
+            if is_raw:
+                # A file upload. The custom header cannot be sent by another website's form, so it
+                # protects this route the way the JSON content type protects the others.
+                if self.headers.get("X-Paper-Desk") != "1":
+                    raise ApiError(403, "Upload requests must come from the Paper Desk screens.")
+                if length > RAW_MAX:
+                    raise ApiError(413, "That file is too large (the limit is %d MB)." % (RAW_MAX // 1048576))
+                raw_body = self.rfile.read(length) if length else b""
+            else:
+                if length > MAX_BODY:
+                    raise ApiError(413, "That request is too large.")
+                if "application/json" not in (self.headers.get("Content-Type") or ""):
+                    raise ApiError(415, "Send JSON.")
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    body = json.loads(raw or b"{}")
+                except ValueError:
+                    raise ApiError(400, "The request body is not valid JSON.")
+                if not isinstance(body, dict):
+                    raise ApiError(400, "The request body must be a JSON object.")
         conn = db.connect()
         try:
             user = current_user(conn, self.headers.get("Cookie"))
@@ -627,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(401, "Sign in first.")
                 if role in ("admin", "teacher") and user["role"] != role:
                     raise ApiError(403, "Your account cannot do that.")
-            ctx = Ctx(conn, user, body, query)
+            ctx = Ctx(conn, user, body, query, raw_body)
             result = fn(ctx, *mt.groups())
             conn.commit()
         except BaseException:
@@ -635,6 +737,16 @@ class Handler(BaseHTTPRequestHandler):
             raise
         finally:
             conn.close()
+        if isinstance(result, Raw):
+            self.send_response(200)
+            self.send_header("Content-Type", result.ctype)
+            self.send_header("Content-Length", str(len(result.data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Disposition", "inline")
+            self.end_headers()
+            self.wfile.write(result.data)
+            return
         self.send_json(result, 200, ctx.cookie)
 
     def serve_static(self, path):
@@ -660,6 +772,8 @@ def main():
     args = parser.parse_args()
     conn = db.connect()
     password = db.init_db(conn)
+    imports.purge_old(conn)  # drop upload files older than 30 days
+    conn.commit()
     conn.close()
     if password:
         print("=" * 60)
