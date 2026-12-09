@@ -128,10 +128,27 @@ window.addEventListener('hashchange', render);
 /* ---------- teacher home ---------- */
 function viewHome() {
   const list = state.workspaces;
+  const totals = list.reduce((sum, w) => sum + (w.counts.total || 0), 0);
+  const papers = list.reduce((sum, w) => sum + (w.papers || 0), 0);
+  const open = list.length ? '#/ws/' + list[0].id + '/generate' : null;
   mount(shell(
-    h('h1', {}, 'Your workspaces'),
-    h('p', { class: 'muted' }, 'A workspace is one subject for one batch. Its questions and papers belong to you alone.'),
-    list.length ? h('div', { class: 'card', style: 'margin-top:1rem' }, h('table', {},
+    h('section', { class: 'hero' },
+      h('div', { class: 'eyebrow' }, 'Paper Desk'),
+      h('h1', {}, 'Hi ' + (state.user.name || '').split(' ')[0] + ', ready to set a paper?'),
+      h('p', { class: 'sub' }, list.length
+        ? 'You have ' + list.length + ' workspace' + (list.length === 1 ? '' : 's') + ' with ' + totals +
+          ' question' + (totals === 1 ? '' : 's') + ' in the bank.'
+        : 'A workspace is one subject for one batch. Ask your admin to assign one.'),
+      h('div', { class: 'hero-stats' },
+        h('div', { class: 'hero-stat' }, h('b', {}, list.length), h('span', {}, 'Workspaces')),
+        h('div', { class: 'hero-stat' }, h('b', {}, totals), h('span', {}, 'Questions')),
+        h('div', { class: 'hero-stat' }, h('b', {}, papers), h('span', {}, 'Papers made'))),
+      open ? h('div', { class: 'hero-actions' },
+        h('a', { class: 'btn primary', href: open }, 'Make a paper'),
+        h('a', { class: 'btn ghost', href: '#/ws/' + list[0].id + '/add' }, 'Add questions')) : null),
+    h('div', { class: 'section-head' }, h('h2', {}, 'Your workspaces'),
+      h('span', { class: 'muted small' }, 'One subject for one batch. Its questions and papers belong to you alone.')),
+    list.length ? h('div', { class: 'card' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Workspace', 'Questions', 'Fresh', 'Used', 'Set aside', 'Papers', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, list.map((w) => h('tr', {},
         h('td', {}, h('strong', {}, w.subject + ', ' + w.batch)),
@@ -141,7 +158,7 @@ function viewHome() {
         h('td', {}, h('span', { class: 'n set_aside' }, w.counts.set_aside)),
         h('td', {}, w.papers),
         h('td', {}, h('a', { class: 'btn small', href: '#/ws/' + w.id + '/bank' }, 'Open')))))))
-      : h('div', { class: 'card empty', style: 'margin-top:1rem' }, 'No workspace is assigned to you yet. Ask your admin to assign you a subject and batch.')));
+      : h('div', { class: 'card empty' }, 'No workspace is assigned to you yet. Ask your admin to assign you a subject and batch.')));
 }
 
 /* ---------- workspace ---------- */

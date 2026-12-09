@@ -1,0 +1,3 @@
+# Paper Desk reads the text layer of digital PDFs itself. One small pure-Python package.
+# Everything else (server, database, Word files, CSV) uses the standard library.
+pypdf>=4.0,<7

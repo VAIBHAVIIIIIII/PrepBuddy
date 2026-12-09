@@ -1,0 +1,9 @@
+.git
+PrepBuddy
+data
+backups
+__pycache__
+*.pyc
+gemini_key.txt
+artifacts
+tests

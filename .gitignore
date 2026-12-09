@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+# Page images from PDF/photo uploads, and diagrams: these are files on disk, never in git.
+data/uploads/
+data/diagrams/
+# The Gemini key: paste it in gemini_key.txt, never commit it.
+gemini_key.txt
+# Nightly JSON/CSV exports and database copies.
+backups/
+# The demo database is tracked on purpose; keep WAL side files out.
+data/*.db-wal
+data/*.db-shm
