@@ -41,8 +41,8 @@ def _sniff(data):
     return None
 
 
-def store_figure(conn, ws_id, data):
-    """Check an image, compress it, and file it. Returns the new figure id."""
+def prepare_image(data):
+    """Check an image and compress it. Returns (bytes, ext, width, height)."""
     if not data or len(data) > MAX_UPLOAD:
         raise engine.EngineError("The figure must be an image of at most %d MB." % (MAX_UPLOAD // 1048576))
     ext = _sniff(data)
@@ -69,6 +69,12 @@ def store_figure(conn, ws_id, data):
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
         data, ext, (width, height) = buf.getvalue(), "jpg", img.size
+    return data, ext, width, height
+
+
+def store_figure(conn, ws_id, data):
+    """Check an image, compress it, and file it. Returns the new figure id."""
+    data, ext, width, height = prepare_image(data)
     cur = conn.execute("INSERT INTO figures (workspace_id, ext, width, height) VALUES (?, ?, ?, ?)",
                        (ws_id, ext, width, height))
     path = file_path(ws_id, cur.lastrowid, ext)

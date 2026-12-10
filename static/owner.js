@@ -186,9 +186,10 @@ function resetAdmin(inst) {
 }
 
 async function load() {
-  const res = await api('GET', '/api/owner/institutes');
+  const [res, lib] = await Promise.all([api('GET', '/api/owner/institutes'), api('GET', '/api/owner/library')]);
   ostate.institutes = res.institutes;
   ostate.today = res.today;
+  ostate.library = lib;
   viewList();
 }
 
@@ -214,7 +215,24 @@ function viewList() {
         h('td', {}, usage(i, 'logins')), h('td', {}, usage(i, 'questions_added')),
         h('td', {}, usage(i, 'papers_generated')), h('td', {}, usage(i, 'papers_finalized')),
         h('td', {}, h('button', { class: 'btn small', type: 'button', onclick: () => licenceDialog(i) }, 'Licence'))))))) :
-      h('div', { class: 'card' }, h('p', {}, 'No institutes yet. Create the first one.'))));
+      h('div', { class: 'card' }, h('p', {}, 'No institutes yet. Create the first one.')),
+    libraryCard(ostate.library)));
+}
+
+// What the shared PYQ library holds (counts only). It is loaded with tools/library_load.py on the server.
+function libraryCard(lib) {
+  if (!lib || !lib.exists) {
+    return h('div', { class: 'card', style: 'margin-top:1.5rem' }, h('h2', {}, 'PYQ library'),
+      h('p', { class: 'muted' }, 'Empty. Load past-year questions on the server with tools/library_load.py.'));
+  }
+  const exams = ostate.exams.map((e) => e.code || e);
+  return h('div', { class: 'card table-wrap', style: 'margin-top:1.5rem' }, h('h2', {}, 'PYQ library'),
+    h('p', { class: 'muted' }, `${lib.questions} questions (${lib.paragraphs} paragraphs)` +
+      (lib.loaded_at ? `, last loaded ${new Date(lib.loaded_at * 1000).toLocaleDateString()}` : '') +
+      '. Institutes see the questions of their exams; a question can count for several exams.'),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Subject'].concat(exams).map((t) => h('th', {}, t)))),
+      h('tbody', {}, Object.entries(lib.by_subject).map(([subj, row]) => h('tr', {}, h('td', {}, subj),
+        exams.map((e) => h('td', {}, row[e] || 0)))))));
 }
 
 async function render() {

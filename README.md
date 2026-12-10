@@ -85,6 +85,28 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
   that list and it is confident. Otherwise the question goes to Unsorted. The bank shows "Topic: matched" or
   "Topic: Gemini" on questions placed this way.
 
+## PYQ library
+
+- **One shared file, read-only.** Past-year questions live once in `data/library.db` (figures in
+  `data/library/figures/`). Each request attaches it read-only; institutes cannot change it and never get a copy.
+  Each question has a syllabus topic, the exams whose papers it comes from, and a note such as
+  "JEE Main 2024, 27 Jan, shift 1".
+- **Who sees what.** A teacher sees the library questions of their institute's exams in their subject's syllabus
+  topics (the "PYQ library" tab). While the licence is read-only, the library cannot be browsed or drawn on, but
+  papers that already hold library questions still open and print.
+- **In papers.** "Also use the PYQ library" on "Make a paper" draws library questions alongside the teacher's own,
+  with the same rules: fresh first, no repeat until the topic's round runs out (one round for the bank and library
+  together), the same replace and set-aside rules, paragraphs as whole units. A paper item records whether it is a
+  bank question or a library question. Which library questions a batch has used is kept in that institute's file
+  (`library_usage`), so every batch has its own state. A library question whose text is already in the teacher's
+  bank is not drawn twice.
+- **Loading (platform owner).** `python3 tools/library_load.py --file pyq.csv --subject physics --exams JEE_MAIN
+  --ref "JEE Main 2024, 27 Jan, shift 1" --year 2024 [--figures folder]`. CSV columns as for the bank import plus
+  `topic` (a topic id from `syllabus/*.txt`, a topic name, or empty to match by keywords; rows the matcher is not
+  sure about are refused). Paragraphs are loaded from JSON (see the tool's help). A question already in the library
+  is not added again; the new exam is added to its list. `--summary` prints the counts, which the owner panel also
+  shows.
+
 ## How it is organised
 
 - **Workspace** = one subject for one batch, owned by one teacher (the admin assigns it).
@@ -210,13 +232,14 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     engine.py       generation, no-repeat cycles, replace and finalize rules
     ai.py           Gemini calls: difficulty tagging, topic picking (text only), reading PDF pages and photos
     syllabus.py     the master syllabus: parsing, data/syllabus.db, syncing institutes, topic matching
+    library.py      the shared PYQ library: read-only attach, pools and usage per workspace, loading
     syllabus/       the master syllabus files and SOURCES.md
     imports.py      uploads: PDF splitting, staging, review and save
     figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
     static/         the screens (index.html, app.js, print.html, print.js, owner.html, owner.js, style.css)
-    tools/          backup_export.py, import_questions.py, migrate_to_institutes.py
+    tools/          backup_export.py, import_questions.py, migrate_to_institutes.py, library_load.py
     docs/           PLAN.md (the build plan) and one note per phase
     tests/          python3 -m unittest discover tests
 

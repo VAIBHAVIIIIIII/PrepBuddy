@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import urllib.parse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("PAPER_DESK_DB", os.path.join(BASE_DIR, "data", "paper_desk.db"))
@@ -120,18 +121,35 @@ CREATE TABLE IF NOT EXISTS papers (
     seed INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'final')),
     notes TEXT NOT NULL DEFAULT '[]',
+    -- 1 = the teacher chose to draw PYQ library questions too (replacements then may come from it as well)
+    use_library INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
     finalized_at REAL
 );
 -- part: 'cur' = from the running cycle, 'next' = taken after the topic's cycle ran out
+-- source_kind: 'own' = a question of the bank (question_id), 'library' = a PYQ library question (lib_qid)
 CREATE TABLE IF NOT EXISTS paper_items (
     id INTEGER PRIMARY KEY,
     paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
     section_idx INTEGER NOT NULL,
     pos INTEGER NOT NULL,
-    question_id INTEGER NOT NULL REFERENCES questions(id),
+    question_id INTEGER REFERENCES questions(id),
     topic_id INTEGER NOT NULL,
-    part TEXT NOT NULL DEFAULT 'cur' CHECK (part IN ('cur', 'next'))
+    part TEXT NOT NULL DEFAULT 'cur' CHECK (part IN ('cur', 'next')),
+    source_kind TEXT NOT NULL DEFAULT 'own' CHECK (source_kind IN ('own', 'library')),
+    lib_qid INTEGER,
+    CHECK ((source_kind = 'own' AND question_id IS NOT NULL AND lib_qid IS NULL) OR
+           (source_kind = 'library' AND lib_qid IS NOT NULL AND question_id IS NULL))
+);
+-- Use of the read-only PYQ library (data/library.db) in one workspace. No row = fresh. The library question itself
+-- is never copied here; lib_qid is its id in the library.
+CREATE TABLE IF NOT EXISTS library_usage (
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    lib_qid INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'fresh' CHECK (status IN ('fresh', 'used', 'set_aside')),
+    aside_count INTEGER NOT NULL DEFAULT 0,
+    times_used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (workspace_id, lib_qid)
 );
 -- A diagram stored as an image file (data/figures/<workspace>/<id>.png). One question can carry one figure.
 CREATE TABLE IF NOT EXISTS figures (
@@ -163,12 +181,15 @@ CREATE TABLE IF NOT EXISTS staged_questions (
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'saved', 'skipped'))
 );
 CREATE INDEX IF NOT EXISTS idx_staged_batch ON staged_questions (batch_id, status);
+-- old_kind / new_kind say whether old_qid / new_qid are bank ('own') or library ('library') ids
 CREATE TABLE IF NOT EXISTS paper_replacements (
     id INTEGER PRIMARY KEY,
     paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
     topic_id INTEGER NOT NULL,
     old_qid INTEGER NOT NULL,
-    new_qid INTEGER NOT NULL
+    new_qid INTEGER NOT NULL,
+    old_kind TEXT NOT NULL DEFAULT 'own',
+    new_kind TEXT NOT NULL DEFAULT 'own'
 );
 """
 
@@ -227,7 +248,10 @@ def connect(path=None):
     path = path or DB_PATH
     if path != ":memory:":
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    conn = sqlite3.connect(path, timeout=15)
+    if path == ":memory:":
+        conn = sqlite3.connect(path, timeout=15)
+    else:  # a URI connection, so that the PYQ library can be attached read-only (see library.py)
+        conn = sqlite3.connect("file:" + urllib.parse.quote(os.path.abspath(path)), timeout=15, uri=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     if path != ":memory:":
@@ -308,6 +332,24 @@ def migrate(conn):
             conn.execute(f"ALTER TABLE topics ADD COLUMN {col} {ddl}")
     conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_topic_master ON topics (subject_id, master_key) WHERE master_key IS NOT NULL")
+    # phase 3: papers may hold PYQ library questions
+    paper_cols = {row["name"] for row in conn.execute("PRAGMA table_info(papers)")}
+    if "use_library" not in paper_cols:
+        conn.execute("ALTER TABLE papers ADD COLUMN use_library INTEGER NOT NULL DEFAULT 0")
+    repl_cols = {row["name"] for row in conn.execute("PRAGMA table_info(paper_replacements)")}
+    for col in ("old_kind", "new_kind"):
+        if col not in repl_cols:
+            conn.execute(f"ALTER TABLE paper_replacements ADD COLUMN {col} TEXT NOT NULL DEFAULT 'own'")
+    item_cols = {row["name"] for row in conn.execute("PRAGMA table_info(paper_items)")}
+    if "source_kind" not in item_cols:  # question_id becomes optional: rebuild the table, keeping every row and id
+        create = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS paper_items"):]
+        create = create[:create.index(");") + 2]
+        conn.execute("ALTER TABLE paper_items RENAME TO paper_items_old")
+        conn.execute(create)
+        conn.execute("INSERT INTO paper_items (id, paper_id, section_idx, pos, question_id, topic_id, part) "
+                     "SELECT id, paper_id, section_idx, pos, question_id, topic_id, part FROM paper_items_old")
+        conn.execute("DROP TABLE paper_items_old")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_items_paper ON paper_items (paper_id)")
 
 
 def init_db(conn, admin_username="admin", admin_password=None, admin_name="Administrator", create_admin=True):

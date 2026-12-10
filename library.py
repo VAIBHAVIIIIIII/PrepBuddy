@@ -1,0 +1,468 @@
+"""The PYQ library: past-year questions kept once for every institute in data/library.db.
+
+The library is written only by the platform owner's loader (tools/library_load.py). Institutes never get a copy:
+each request attaches the file read-only as the schema `lib`, papers point at library questions by id
+(paper_items.source_kind = 'library', lib_qid), and each workspace keeps its own use of them in library_usage
+(no row = fresh). Which library questions a workspace can draw on is decided by the institute's exams (entitlements)
+and the workspace's syllabus topics: a library question belongs to one master topic (syllabus.py) and lists the
+exams whose papers it comes from.
+"""
+import hashlib
+import os
+import sqlite3
+import time
+import urllib.parse
+
+import engine
+import figures
+import syllabus
+import tenancy
+
+EXAM_BITS = {"JEE_MAIN": 1, "JEE_ADV": 2, "MHT_CET": 4, "NEET": 8}
+EXAM_WORDS = {"jee_main": "JEE_MAIN", "jee main": "JEE_MAIN", "main": "JEE_MAIN", "m": "JEE_MAIN",
+              "jee_adv": "JEE_ADV", "jee advanced": "JEE_ADV", "jee adv": "JEE_ADV", "advanced": "JEE_ADV", "a": "JEE_ADV",
+              "mht_cet": "MHT_CET", "mht cet": "MHT_CET", "mhtcet": "MHT_CET", "cet": "MHT_CET", "c": "MHT_CET",
+              "neet": "NEET", "n": "NEET"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- exam_mask: the exams the question comes from, as bits (JEE_MAIN 1, JEE_ADV 2, MHT_CET 4, NEET 8)
+CREATE TABLE IF NOT EXISTS passages (
+    id INTEGER PRIMARY KEY,
+    subject TEXT NOT NULL,
+    topic_key TEXT NOT NULL,
+    exam_mask INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    figure TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    added_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY,
+    subject TEXT NOT NULL,
+    topic_key TEXT NOT NULL,
+    exam_mask INTEGER NOT NULL,
+    qtype TEXT NOT NULL,
+    difficulty INTEGER NOT NULL CHECK (difficulty BETWEEN 1 AND 3),
+    text TEXT NOT NULL,
+    text_key TEXT NOT NULL,
+    opt_a TEXT NOT NULL DEFAULT '',
+    opt_b TEXT NOT NULL DEFAULT '',
+    opt_c TEXT NOT NULL DEFAULT '',
+    opt_d TEXT NOT NULL DEFAULT '',
+    answer TEXT NOT NULL DEFAULT '',
+    solution TEXT NOT NULL DEFAULT '',
+    extra TEXT NOT NULL DEFAULT '',
+    figure TEXT NOT NULL DEFAULT '',
+    passage_id INTEGER REFERENCES passages(id),
+    passage_pos INTEGER NOT NULL DEFAULT 0,
+    source_ref TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    added_at REAL NOT NULL,
+    UNIQUE (subject, text_key)
+);
+CREATE INDEX IF NOT EXISTS idx_lib_pool ON questions (topic_key, qtype, passage_id);
+CREATE INDEX IF NOT EXISTS idx_lib_passage ON questions (passage_id, passage_pos);
+CREATE INDEX IF NOT EXISTS idx_lib_ptopic ON passages (topic_key);
+"""
+
+
+class LibraryError(Exception):
+    pass
+
+
+def mask(exams):
+    m = 0
+    for e in exams or []:
+        m |= EXAM_BITS.get(e, 0)
+    return m
+
+
+def exams_of(m):
+    return [e for e, bit in EXAM_BITS.items() if m & bit]
+
+
+def parse_exams(value):
+    """'JEE_MAIN, NEET' or 'JEE Main; NEET' or 'MN' -> sorted exam codes. Raises LibraryError for unknown words."""
+    text = str(value or "").strip()
+    if not text:
+        return []
+    parts = [p.strip() for p in text.replace(";", ",").replace("|", ",").split(",") if p.strip()]
+    if len(parts) == 1 and parts[0].upper() == parts[0] and set(parts[0]) <= set("MACN") and parts[0] not in EXAM_BITS:
+        parts = list(parts[0])
+    out = set()
+    for p in parts:
+        code = p.upper() if p.upper() in EXAM_BITS else EXAM_WORDS.get(p.lower())
+        if not code:
+            raise LibraryError(f"Unknown exam '{p}'. Use JEE_MAIN, JEE_ADV, MHT_CET or NEET.")
+        out.add(code)
+    return sorted(out)
+
+
+# ----------------------------------------------------------------------------------------------
+# Where it lives, and the read-only attach
+# ----------------------------------------------------------------------------------------------
+
+def db_path():
+    return os.path.join(tenancy.data_dir(), "library.db")
+
+
+def figures_dir():
+    return os.path.join(tenancy.data_dir(), "library", "figures")
+
+
+def attached(conn):
+    return any(r[1] == "lib" for r in conn.execute("PRAGMA database_list"))
+
+
+def attach(conn, path=None):
+    """Attach the library read-only as `lib` (the connection must be a URI connection, see db.connect).
+    Returns False when there is no library yet."""
+    if attached(conn):
+        return True
+    path = path or db_path()
+    if not os.path.isfile(path):
+        return False
+    conn.execute("ATTACH DATABASE ? AS lib", ("file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro",))
+    return True
+
+
+def open_rw(path=None):
+    """The loader's connection: the only one that writes the library. Rollback journal (not WAL), so that the
+    read-only attach needs no -wal/-shm files."""
+    path = path or db_path()
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = DELETE")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+# ----------------------------------------------------------------------------------------------
+# What a workspace can draw on (all queries take the institute connection with `lib` attached)
+# ----------------------------------------------------------------------------------------------
+
+def pool(conn, ws_id, topic_key, qtype, exam_mask, statuses=("fresh", "used")):
+    """Single library questions of one topic and type for these exams: [{id, difficulty, status}]."""
+    if not exam_mask or not topic_key or not attached(conn):
+        return []
+    rows = conn.execute(
+        "SELECT q.id, q.difficulty, COALESCE(u.status, 'fresh') AS status FROM lib.questions q "
+        "LEFT JOIN library_usage u ON u.lib_qid = q.id AND u.workspace_id = ? "
+        "WHERE q.topic_key = ? AND q.qtype = ? AND q.passage_id IS NULL AND (q.exam_mask & ?) != 0 "
+        # the same question already in the teacher's own bank is taken from the bank, never twice
+        "AND q.text_key NOT IN (SELECT text_key FROM main.questions WHERE workspace_id = ?)",
+        (ws_id, topic_key, qtype, exam_mask, ws_id)).fetchall()
+    return [dict(r) for r in rows if r["status"] in statuses]
+
+
+def passage_units(conn, ws_id, topic_key, exam_mask):
+    """[(passage_id, difficulty, status)] like engine.passage_units, for library paragraphs."""
+    if not exam_mask or not topic_key or not attached(conn):
+        return []
+    out = []
+    for r in conn.execute(
+            "SELECT p.id, MIN(COALESCE(u.status, 'fresh')) AS lo, MAX(COALESCE(u.status, 'fresh')) AS hi, "
+            "AVG(q.difficulty) AS d FROM lib.passages p JOIN lib.questions q ON q.passage_id = p.id "
+            "LEFT JOIN library_usage u ON u.lib_qid = q.id AND u.workspace_id = ? "
+            "WHERE p.topic_key = ? AND (p.exam_mask & ?) != 0 GROUP BY p.id", (ws_id, topic_key, exam_mask)):
+        out.append((r["id"], max(1, min(3, int(round(r["d"])))), r["lo"] if r["lo"] == r["hi"] else "set_aside"))
+    return out
+
+
+def passage_members(conn, passage_id):
+    return [r[0] for r in conn.execute("SELECT id FROM lib.questions WHERE passage_id = ? ORDER BY passage_pos, id",
+                                       (passage_id,))]
+
+
+def question(conn, lib_qid):
+    if not attached(conn):
+        return None
+    return conn.execute("SELECT * FROM lib.questions WHERE id = ?", (lib_qid,)).fetchone()
+
+
+def set_status(conn, ws_id, lib_qids, status, count_use=False):
+    """Record a workspace's use of library questions (used, set aside or fresh again). aside_count restarts."""
+    for qid in lib_qids:
+        conn.execute(
+            "INSERT INTO library_usage (workspace_id, lib_qid, status, aside_count, times_used) VALUES (?, ?, ?, 0, ?) "
+            "ON CONFLICT (workspace_id, lib_qid) DO UPDATE SET status = excluded.status, aside_count = 0, "
+            "times_used = times_used + excluded.times_used", (ws_id, qid, status, 1 if count_use else 0))
+
+
+def reset_cycle(conn, ws_id, topic_key, qtype):
+    """The topic's round ran out: used library questions of this type become fresh again (qtype 'paragraph' for
+    paragraph questions)."""
+    if not attached(conn):
+        return
+    if qtype == "paragraph":
+        sub = "SELECT id FROM lib.questions WHERE topic_key = ? AND passage_id IS NOT NULL"
+        args = (topic_key,)
+    else:
+        sub = "SELECT id FROM lib.questions WHERE topic_key = ? AND qtype = ? AND passage_id IS NULL"
+        args = (topic_key, qtype)
+    conn.execute(f"UPDATE library_usage SET status = 'fresh' WHERE workspace_id = ? AND status = 'used' AND lib_qid IN ({sub})",
+                 (ws_id,) + args)
+
+
+def stats(conn, ws_id, exam_mask):
+    """{topic_key: {qtype or 'comprehension': {fresh, used, set_aside, levels}}} for one workspace."""
+    out = {}
+    if not exam_mask or not attached(conn):
+        return out
+
+    def slot(key, qtype):
+        return out.setdefault(key, {}).setdefault(qtype, {"fresh": 0, "used": 0, "set_aside": 0, "levels": {"1": 0, "2": 0, "3": 0}})
+    for r in conn.execute(
+            "SELECT q.topic_key, q.qtype, q.difficulty, COALESCE(u.status, 'fresh') AS status, COUNT(*) AS n "
+            "FROM lib.questions q LEFT JOIN library_usage u ON u.lib_qid = q.id AND u.workspace_id = ? "
+            "WHERE q.passage_id IS NULL AND (q.exam_mask & ?) != 0 GROUP BY 1, 2, 3, 4", (ws_id, exam_mask)):
+        s = slot(r["topic_key"], r["qtype"])
+        s[r["status"]] += r["n"]
+        if r["status"] != "set_aside":
+            s["levels"][str(r["difficulty"])] += r["n"]
+    for key in {r[0] for r in conn.execute("SELECT DISTINCT topic_key FROM lib.passages WHERE (exam_mask & ?) != 0", (exam_mask,))}:
+        for _, level, status in passage_units(conn, ws_id, key, exam_mask):
+            s = slot(key, "comprehension")
+            s[status] += 1
+            if status != "set_aside":
+                s["levels"][str(level)] += 1
+    return out
+
+
+def browse(conn, ws_id, exam_mask, topic_keys, topic_key=None, qtype=None, status=None, q=None, limit=30, offset=0):
+    """Library questions a workspace may see (its exams and syllabus topics), with their state in the workspace."""
+    if not exam_mask or not topic_keys or not attached(conn):
+        return {"questions": [], "total": 0}
+    keys = [topic_key] if topic_key else sorted(topic_keys)
+    where = ["(q.exam_mask & ?) != 0", "q.topic_key IN (%s)" % ",".join("?" * len(keys))]
+    args = [ws_id, exam_mask] + keys
+    if qtype == "comprehension":
+        where.append("q.passage_id IS NOT NULL")
+    elif qtype:
+        where.append("q.qtype = ? AND q.passage_id IS NULL")
+        args.append(qtype)
+    if status:
+        where.append("COALESCE(u.status, 'fresh') = ?")
+        args.append(status)
+    if q:
+        where.append("q.text LIKE ?")
+        args.append("%" + q.strip()[:100] + "%")
+    base = ("FROM lib.questions q LEFT JOIN library_usage u ON u.lib_qid = q.id AND u.workspace_id = ? "
+            "LEFT JOIN lib.passages p ON p.id = q.passage_id WHERE " + " AND ".join(where))
+    total = conn.execute("SELECT COUNT(*) " + base, args).fetchone()[0]
+    rows = conn.execute("SELECT q.*, COALESCE(u.status, 'fresh') AS status, COALESCE(u.times_used, 0) AS times_used, "
+                        "p.text AS passage_text, p.figure AS passage_figure " + base +
+                        " ORDER BY q.topic_key, q.passage_id, q.passage_pos, q.id LIMIT ? OFFSET ?",
+                        args + [int(limit), int(offset)]).fetchall()
+    return {"questions": [dict(r) for r in rows], "total": total}
+
+
+def figure_file(name):
+    """The path of a library figure file (names are content hashes made by the loader)."""
+    if not name or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    path = os.path.join(figures_dir(), name)
+    return path if os.path.isfile(path) else None
+
+
+# ----------------------------------------------------------------------------------------------
+# Loading (owner only)
+# ----------------------------------------------------------------------------------------------
+
+def resolve_topic(subject, topic, text=""):
+    """A master topic key from a key, a topic name, or 'Chapter / Topic'; matched from the text when empty.
+    Returns (key, how) or raises LibraryError."""
+    master = syllabus.load()
+    topic = str(topic or "").strip()
+    if topic in master["topics"]:
+        if master["topics"][topic]["subject"] != subject:
+            raise LibraryError(f"Topic {topic} is not a {subject} topic.")
+        return topic, "given"
+    if topic:
+        chapter, _, name = topic.rpartition("/")
+        name, chapter = name.strip().lower(), chapter.strip().lower()
+        found = [k for k, t in master["topics"].items() if t["subject"] == subject and t["name"].lower() == name
+                 and (not chapter or t["chapter"].lower() == chapter)]
+        if len(found) == 1:
+            return found[0], "given"
+        raise LibraryError(f"Topic '{topic}' is not in the {subject} syllabus (see syllabus/{subject}.txt).")
+    m = syllabus.match(subject, text)
+    if m["key"] and m["confidence"] >= syllabus.AUTO_CONFIDENCE:
+        return m["key"], "matched"
+    raise LibraryError("No topic given and the keywords are not sure. Add the topic id (see syllabus/*.txt).")
+
+
+def _store_figure(data):
+    data, ext, _, _ = figures.prepare_image(data)
+    name = hashlib.sha256(data).hexdigest()[:32] + "." + ext
+    os.makedirs(figures_dir(), exist_ok=True)
+    path = os.path.join(figures_dir(), name)
+    if not os.path.exists(path):
+        with open(path + ".tmp", "wb") as fh:
+            fh.write(data)
+        os.replace(path + ".tmp", path)
+    return name
+
+
+def _read_figure(name, figures_from):
+    if not name:
+        return ""
+    if not figures_from:
+        raise LibraryError(f"The figure '{name}' needs --figures (the folder it is in).")
+    try:
+        with open(os.path.join(figures_from, os.path.basename(name)), "rb") as fh:
+            return _store_figure(fh.read())
+    except OSError:
+        raise LibraryError(f"The figure file '{name}' was not found.")
+    except engine.EngineError as exc:
+        raise LibraryError(f"Figure '{name}': {exc}")
+
+
+def _meta(entry, defaults):
+    """subject, exams, source_ref and year of an entry, falling back to the loader's defaults."""
+    subject = syllabus.master_subject(entry.get("subject") or defaults.get("subject"))
+    if not subject:
+        raise LibraryError("Say the subject (physics, chemistry, mathematics or biology).")
+    exams = parse_exams(entry.get("exams")) or list(defaults.get("exams") or [])
+    if not exams:
+        raise LibraryError("Say which exam the question comes from (JEE_MAIN, JEE_ADV, MHT_CET or NEET).")
+    year = entry.get("year") or defaults.get("year")
+    try:
+        year = int(year) if str(year or "").strip() else None
+    except ValueError:
+        raise LibraryError(f"Year '{year}' is not a number.")
+    return subject, exams, str(entry.get("source_ref") or defaults.get("source_ref") or "").strip()[:200], year
+
+
+def _check_topic_exams(topic_key, exams):
+    t = syllabus.load()["topics"][topic_key]
+    if not set(t["exams"]) & set(exams):
+        raise LibraryError(f"'{t['name']}' is not in the current syllabus of {', '.join(exams)}, so it would never be used.")
+
+
+def _question_row(entry, in_passage=False):
+    data = {k: entry.get(k) for k in ("text", "qtype", "difficulty", "answer", "solution", "opt_a", "opt_b", "opt_c", "opt_d", "left", "right")}
+    if data["qtype"] is None and entry.get("type") is not None:
+        data["qtype"] = entry.get("type")
+    if data["text"] is None and entry.get("question") is not None:
+        data["text"] = entry.get("question")
+    options = entry.get("options")
+    if isinstance(options, list):
+        for letter, value in zip("abcd", options):
+            data["opt_" + letter] = value
+    for letter in "abcd":
+        if data["opt_" + letter] is None and entry.get("option_" + letter) is not None:
+            data["opt_" + letter] = entry.get("option_" + letter)
+    for side in ("left", "right"):
+        if isinstance(data[side], str):
+            data[side] = data[side].split("|")
+    try:
+        return engine.clean_fields(data, allow_auto=False, in_passage=in_passage)
+    except engine.EngineError as exc:
+        raise LibraryError(str(exc))
+
+
+def add_question(lconn, entry, defaults=None, figures_from=None):
+    """One single question. Returns ('added' | 'duplicate', id)."""
+    subject, exams, source_ref, year = _meta(entry, defaults or {})
+    q = _question_row(entry)
+    key, _ = resolve_topic(subject, entry.get("topic"), q["text"])
+    _check_topic_exams(key, exams)
+    dup = lconn.execute("SELECT id, exam_mask FROM questions WHERE subject = ? AND text_key = ?", (subject, q["text_key"])).fetchone()
+    if dup:  # the same question asked in another exam: remember that exam too
+        lconn.execute("UPDATE questions SET exam_mask = exam_mask | ? WHERE id = ?", (mask(exams), dup["id"]))
+        return "duplicate", dup["id"]
+    fig = _read_figure(entry.get("figure"), figures_from)
+    cur = lconn.execute(
+        "INSERT INTO questions (subject, topic_key, exam_mask, qtype, difficulty, text, text_key, opt_a, opt_b, opt_c, "
+        "opt_d, answer, solution, extra, figure, source_ref, year, added_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (subject, key, mask(exams), q["qtype"], q["difficulty"], q["text"], q["text_key"], q["opt_a"], q["opt_b"],
+         q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["extra"], fig, source_ref, year, time.time()))
+    return "added", cur.lastrowid
+
+
+def add_passage(lconn, entry, defaults=None, figures_from=None):
+    """A paragraph with its questions, all or nothing. Returns ('added' | 'duplicate', passage id)."""
+    subject, exams, source_ref, year = _meta(entry, defaults or {})
+    text = str(entry.get("text") or entry.get("passage") or "").strip()
+    if not text:
+        raise LibraryError("The paragraph text is empty.")
+    members = entry.get("questions") or []
+    if not 1 <= len(members) <= 6:
+        raise LibraryError("A paragraph needs 1 to 6 questions.")
+    rows = [_question_row(m, in_passage=True) for m in members]
+    key, _ = resolve_topic(subject, entry.get("topic"), text + " " + " ".join(r["text"] for r in rows))
+    _check_topic_exams(key, exams)
+    base = engine.text_key(text)
+    for r in rows:
+        r["text_key"] = base[:200] + "##" + r["text_key"]
+    dup = lconn.execute("SELECT passage_id FROM questions WHERE subject = ? AND text_key = ?", (subject, rows[0]["text_key"])).fetchone()
+    if dup:
+        lconn.execute("UPDATE passages SET exam_mask = exam_mask | ? WHERE id = ?", (mask(exams), dup[0]))
+        lconn.execute("UPDATE questions SET exam_mask = exam_mask | ? WHERE passage_id = ?", (mask(exams), dup[0]))
+        return "duplicate", dup[0]
+    fig = _read_figure(entry.get("figure"), figures_from)
+    pid = lconn.execute("INSERT INTO passages (subject, topic_key, exam_mask, text, figure, source_ref, year, added_at) "
+                        "VALUES (?,?,?,?,?,?,?,?)", (subject, key, mask(exams), text, fig, source_ref, year, time.time())).lastrowid
+    for pos, (m, q) in enumerate(zip(members, rows), start=1):
+        lconn.execute(
+            "INSERT INTO questions (subject, topic_key, exam_mask, qtype, difficulty, text, text_key, opt_a, opt_b, opt_c, "
+            "opt_d, answer, solution, extra, figure, passage_id, passage_pos, source_ref, year, added_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (subject, key, mask(exams), q["qtype"], q["difficulty"], q["text"], q["text_key"], q["opt_a"], q["opt_b"],
+             q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["extra"], _read_figure(m.get("figure"), figures_from),
+             pid, pos, source_ref, year, time.time()))
+    return "added", pid
+
+
+def load_entries(lconn, entries, defaults=None, figures_from=None):
+    """Load a list of entries (a paragraph has "questions"). Each entry is its own transaction.
+    Returns {"added", "duplicates", "errors": [{"n", "error"}]}."""
+    added = dups = 0
+    errors = []
+    for n, entry in enumerate(entries, start=1):
+        try:
+            with lconn:
+                how, _ = (add_passage if entry.get("questions") else add_question)(lconn, entry, defaults, figures_from)
+            added += how == "added"
+            dups += how == "duplicate"
+        except (LibraryError, sqlite3.IntegrityError) as exc:
+            errors.append({"n": n, "error": str(exc)})
+    with lconn:
+        lconn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('loaded_at', ?)", (str(time.time()),))
+    return {"added": added, "duplicates": dups, "errors": errors}
+
+
+def summary(path=None):
+    """Counts for the owner: by subject and exam. Never the questions themselves."""
+    path = path or db_path()
+    if not os.path.isfile(path):
+        return {"exists": False, "questions": 0, "paragraphs": 0, "by_subject": {}}
+    conn = sqlite3.connect("file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro", uri=True)
+    try:
+        by = {}
+        for subject, m, n in conn.execute("SELECT subject, exam_mask, COUNT(*) FROM questions GROUP BY 1, 2"):
+            row = by.setdefault(subject, {e: 0 for e in EXAM_BITS})
+            for e in exams_of(m):
+                row[e] += n
+        loaded = conn.execute("SELECT value FROM meta WHERE key = 'loaded_at'").fetchone()
+        return {"exists": True, "questions": conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0],
+                "paragraphs": conn.execute("SELECT COUNT(*) FROM passages").fetchone()[0], "by_subject": by,
+                "loaded_at": float(loaded[0]) if loaded else None}
+    finally:
+        conn.close()
+
+
+def to_json(row):
+    """A library question for the screens (figures go through /api/library/figures)."""
+    left, right = engine.matrix_parts(row["extra"])
+    return {"id": row["id"], "topic_key": row["topic_key"], "qtype": row["qtype"], "difficulty": row["difficulty"],
+            "text": row["text"], "options": [row["opt_a"], row["opt_b"], row["opt_c"], row["opt_d"]],
+            "left": left, "right": right, "answer": row["answer"], "solution": row["solution"],
+            "exams": exams_of(row["exam_mask"]), "source_ref": row["source_ref"], "year": row["year"],
+            "figure_url": f"/api/library/figures/q{row['id']}" if row["figure"] else None,
+            "passage_id": row["passage_id"], "passage_pos": row["passage_pos"]}
+

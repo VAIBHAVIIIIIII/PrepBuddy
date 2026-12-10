@@ -22,6 +22,7 @@ import re
 import time
 
 import ai
+import library
 import syllabus
 import figures
 
@@ -127,6 +128,27 @@ def clean_question(conn, ws, data, allow_auto=False, in_passage=False, allow_no_
     """Validate and normalise question fields coming from a form or a CSV row.
     With allow_auto, an empty or 'auto' difficulty is left as None for Gemini to tag.
     With allow_no_topic, a missing or unknown topic gives topic_id None, for the topic matcher to fill in."""
+    out = clean_fields(data, allow_auto, in_passage)
+    topic = data.get("topic_id")
+    if topic in (None, "") and data.get("topic"):
+        row = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ? AND active = 1",
+                           (ws["subject_id"], str(data["topic"]).strip())).fetchone()
+        topic = row["id"] if row else None
+        if topic is None and not allow_no_topic:
+            raise EngineError(f"Topic '{data['topic']}' is not in {ws['subject_name']}. Ask the admin to add it.")
+    if topic in (None, "") and allow_no_topic:
+        topic_id, topic_name = None, ""
+    else:
+        trow = check_topic(conn, ws, topic, keep_topic)
+        topic_id, topic_name = trow["id"], trow["name"]
+    out.update(topic_id=topic_id, topic_name=topic_name, topic_auto=0, topic_confidence=None,
+               figure_id=figures.check_owned(conn, data.get("figure_id"), ws["id"]))
+    return out
+
+
+def clean_fields(data, allow_auto=False, in_passage=False):
+    """The checks that do not depend on a workspace: text, type, difficulty, options and answer.
+    Used for the bank and for the PYQ library."""
     text = (data.get("text") or "").strip()
     if not text:
         raise EngineError("The question text is empty.")
@@ -140,23 +162,9 @@ def clean_question(conn, ws, data, allow_auto=False, in_passage=False, allow_no_
     difficulty = None if auto else DIFFICULTY_ALIASES.get(raw_difficulty)
     if difficulty is None and not auto:
         raise EngineError("Difficulty must be easy, medium or hard (or 1, 2, 3), or auto for Gemini.")
-    topic = data.get("topic_id")
-    if topic in (None, "") and data.get("topic"):
-        row = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ? AND active = 1",
-                           (ws["subject_id"], str(data["topic"]).strip())).fetchone()
-        topic = row["id"] if row else None
-        if topic is None and not allow_no_topic:
-            raise EngineError(f"Topic '{data['topic']}' is not in {ws['subject_name']}. Ask the admin to add it.")
-    if topic in (None, "") and allow_no_topic:
-        topic_id, topic_name = None, ""
-    else:
-        trow = check_topic(conn, ws, topic, keep_topic)
-        topic_id, topic_name = trow["id"], trow["name"]
-    out = {"topic_id": topic_id, "topic_name": topic_name, "qtype": qtype, "difficulty": difficulty,
-           "topic_auto": 0, "topic_confidence": None,
-           "difficulty_auto": 1 if auto else 0, "text": text, "text_key": text_key(text), "extra": "",
-           "figure_id": figures.check_owned(conn, data.get("figure_id"), ws["id"]),
-           "solution": (data.get("solution") or "").strip(), "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": ""}
+    out = {"qtype": qtype, "difficulty": difficulty, "difficulty_auto": 1 if auto else 0, "text": text,
+           "text_key": text_key(text), "extra": "", "solution": (data.get("solution") or "").strip(),
+           "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": ""}
     answer = str(data.get("answer") or "").strip()
     if qtype in ("mcq_single", "mcq_multi"):
         for letter in "abcd":
@@ -636,15 +644,93 @@ def _load_spec(conn, template_id):
 
 
 # ----------------------------------------------------------------------------------------------
+# Bank and library questions side by side
+#
+# Inside the generator a question is a signed reference: a positive number is a question of the bank
+# (questions.id), a negative number is a question of the PYQ library (-lib.questions.id). Paragraphs likewise
+# (passages.id or -lib.passages.id). paper_items stores them as source_kind + question_id / lib_qid.
+# ----------------------------------------------------------------------------------------------
+
+def _item_ref(item):
+    return item["question_id"] if item["source_kind"] == "own" else -item["lib_qid"]
+
+
+def _item_values(ref):
+    """(question_id, lib_qid, source_kind) for a paper_items row."""
+    return (ref, None, "own") if ref > 0 else (None, -ref, "library")
+
+
+def _library_mask(conn, library_exams):
+    return library.mask(library_exams) if library_exams and library.attached(conn) else 0
+
+
+def _topic_keys(conn, topic_ids):
+    """{topic id: master syllabus key} for the master topics among topic_ids (custom topics have no library)."""
+    if not topic_ids:
+        return {}
+    return {r["id"]: r["master_key"] for r in conn.execute(
+        "SELECT id, master_key FROM topics WHERE kind = 'master' AND id IN (%s)" % ",".join("?" * len(topic_ids)),
+        list(topic_ids))}
+
+
+def _ref_row(conn, ref):
+    """qtype, difficulty, passage (signed), topic_id (bank only) of a reference; None when it is gone."""
+    if ref > 0:
+        r = conn.execute("SELECT qtype, difficulty, passage_id, topic_id FROM questions WHERE id = ?", (ref,)).fetchone()
+        return r and {"qtype": r["qtype"], "difficulty": r["difficulty"], "passage": r["passage_id"], "topic_id": r["topic_id"]}
+    r = library.question(conn, -ref)
+    return r and {"qtype": r["qtype"], "difficulty": r["difficulty"],
+                  "passage": -r["passage_id"] if r["passage_id"] else None, "topic_id": None, "topic_key": r["topic_key"]}
+
+
+def _unit_refs(conn, pref):
+    """The question references of a paragraph, in order."""
+    if pref > 0:
+        return [r[0] for r in conn.execute("SELECT id FROM questions WHERE passage_id = ? ORDER BY passage_pos, id", (pref,))]
+    return [-q for q in library.passage_members(conn, -pref)]
+
+
+def _set_status(conn, ws_id, refs, status, count_use=False):
+    own = [r for r in refs if r > 0]
+    for qid in own:
+        conn.execute("UPDATE questions SET status = ?, aside_count = 0, times_used = times_used + ? WHERE id = ?",
+                     (status, 1 if count_use else 0, qid))
+    lib = [-r for r in refs if r < 0]
+    if lib:
+        library.set_status(conn, ws_id, lib, status, count_use)
+
+
+def _single_pool(conn, ws_id, topic, qtype, statuses, key, lib_mask):
+    rows = conn.execute(
+        "SELECT id, difficulty, status FROM questions WHERE workspace_id=? AND topic_id=? AND qtype=? "
+        "AND passage_id IS NULL AND status IN (%s)" % ",".join("?" * len(statuses)),
+        (ws_id, topic, qtype) + tuple(statuses)).fetchall()
+    out = [{"id": r["id"], "difficulty": r["difficulty"], "status": r["status"]} for r in rows]
+    if lib_mask and key:
+        out += [{"id": -r["id"], "difficulty": r["difficulty"], "status": r["status"]}
+                for r in library.pool(conn, ws_id, key, qtype, lib_mask, statuses)]
+    return out
+
+
+def _unit_pool(conn, ws_id, topic, key, lib_mask):
+    out = passage_units(conn, ws_id, topic)
+    if lib_mask and key:
+        out += [(-pid, d, st) for pid, d, st in library.passage_units(conn, ws_id, key, lib_mask)]
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
 # Generate
 # ----------------------------------------------------------------------------------------------
 
-def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None, priorities=None, levels=None):
+def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None, priorities=None, levels=None,
+                   library_exams=None):
     """Build a draft paper.
 
-    priorities  {topic_id: weight} - how much of the paper each chosen topic should get.
-    levels      {section_index: {easy, medium, hard}} - exact difficulty counts per section.
-                Leave it out to use the format's difficulty mix.
+    priorities     {topic_id: weight} - how much of the paper each chosen topic should get.
+    levels         {section_index: {easy, medium, hard}} - exact difficulty counts per section.
+                   Leave it out to use the format's difficulty mix.
+    library_exams  the institute's exams, to draw PYQ library questions of those exams as well (None: bank only).
     """
     ws = workspace_row(conn, ws_id)
     tpl, spec = _load_spec(conn, template_id)
@@ -655,6 +741,8 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
                                            (ws["subject_id"],))}
     if any(t not in valid for t in topic_ids):
         raise EngineError(f"Only {ws['subject_name']} topics of your institute's exams can be used (not Unsorted).")
+    lib_mask = _library_mask(conn, library_exams)
+    keys = _topic_keys(conn, topic_ids) if lib_mask else {}
     seed = int(seed) if seed not in (None, "") else random.SystemRandom().randrange(1, 2 ** 31)
     rng = random.Random(seed)
     mix = {int(k): float(v) for k, v in spec.get("difficulty_mix", {}).items()} or {1: .3, 2: .5, 3: .2}
@@ -685,11 +773,9 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
         pools = {}
         for t in topic_ids:
             if is_unit:
-                rows = [{"id": pid, "difficulty": d, "status": st} for pid, d, st in passage_units(conn, ws_id, t)]
+                rows = [{"id": pid, "difficulty": d, "status": st} for pid, d, st in _unit_pool(conn, ws_id, t, keys.get(t), lib_mask)]
             else:
-                rows = conn.execute(
-                    "SELECT id, difficulty, status FROM questions WHERE workspace_id=? AND topic_id=? AND qtype=? "
-                    "AND passage_id IS NULL AND status IN ('fresh','used')", (ws_id, t, sec["qtype"])).fetchall()
+                rows = _single_pool(conn, ws_id, t, sec["qtype"], ("fresh", "used"), keys.get(t), lib_mask)
             fresh = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "fresh" and r["id"] not in taken]
             used = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "used" and r["id"] not in taken]
             pools[t] = (fresh, used)
@@ -732,21 +818,21 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
                              "so nearby difficulties filled the paper.")
         rng.shuffle(section_items)
         if is_unit:  # a paragraph brings all of its questions, in order
-            section_items = [(qid, t, part) for pid, t, part in section_items for (qid,) in conn.execute(
-                "SELECT id FROM questions WHERE passage_id = ? ORDER BY passage_pos, id", (pid,))]
+            section_items = [(qid, t, part) for pid, t, part in section_items for qid in _unit_refs(conn, pid)]
         for pos, (qid, t, part) in enumerate(section_items):
             placed.append((si, pos, qid, t, part))
     if not placed:
         raise EngineError("No questions could be selected. Add questions to the bank or choose other topics.")
 
     cur = conn.execute(
-        "INSERT INTO papers (workspace_id, title, template_id, spec, topic_ids, seed, notes) VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO papers (workspace_id, title, template_id, spec, topic_ids, seed, notes, use_library) VALUES (?,?,?,?,?,?,?,?)",
         (ws_id, title.strip() or "Untitled paper", tpl["id"], json.dumps(spec), json.dumps(topic_ids), seed,
-         json.dumps(notes)))
+         json.dumps(notes), 1 if lib_mask else 0))
     paper_id = cur.lastrowid
     conn.executemany(
-        "INSERT INTO paper_items (paper_id, section_idx, pos, question_id, topic_id, part) VALUES (?,?,?,?,?,?)",
-        [(paper_id, si, pos, qid, t, part) for si, pos, qid, t, part in placed])
+        "INSERT INTO paper_items (paper_id, section_idx, pos, question_id, lib_qid, source_kind, topic_id, part) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        [(paper_id, si, pos) + _item_values(ref) + (t, part) for si, pos, ref, t, part in placed])
     return paper_id
 
 
@@ -754,29 +840,49 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
 # Replace one question in a draft
 # ----------------------------------------------------------------------------------------------
 
-def replace_item(conn, paper_id, item_id):
+def _paper_lib_mask(conn, paper, library_exams):
+    """Replacements come from the library only for a paper that used it, and only for the exams the institute
+    has now."""
+    return _library_mask(conn, library_exams) if paper["use_library"] else 0
+
+
+def _replaced_refs(conn, paper_id):
+    return [r["old_qid"] if r["old_kind"] == "own" else -r["old_qid"] for r in conn.execute(
+        "SELECT old_qid, old_kind FROM paper_replacements WHERE paper_id = ?", (paper_id,))]
+
+
+def _log_replacement(conn, paper_id, topic_id, old_ref, new_ref):
+    conn.execute("INSERT INTO paper_replacements (paper_id, topic_id, old_qid, new_qid, old_kind, new_kind) VALUES (?,?,?,?,?,?)",
+                 (paper_id, topic_id, abs(old_ref), abs(new_ref), "own" if old_ref > 0 else "library",
+                  "own" if new_ref > 0 else "library"))
+
+
+def replace_item(conn, paper_id, item_id, library_exams=None):
     paper = conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
     if not paper or paper["status"] != "draft":
         raise EngineError("Only a draft paper can be changed.")
     item = conn.execute("SELECT * FROM paper_items WHERE id = ? AND paper_id = ?", (item_id, paper_id)).fetchone()
     if not item:
         raise EngineError("That question is not in this paper.")
-    old = conn.execute("SELECT * FROM questions WHERE id = ?", (item["question_id"],)).fetchone()
-    if old["passage_id"]:
-        return _replace_passage(conn, paper, item, old)
-    in_paper = [r["question_id"] for r in conn.execute("SELECT question_id FROM paper_items WHERE paper_id = ?", (paper_id,))]
-    rejected = [r["old_qid"] for r in conn.execute("SELECT old_qid FROM paper_replacements WHERE paper_id = ?", (paper_id,))]
-    banned = set(in_paper) | set(rejected) | {old["id"]}
-    topics = [old["topic_id"]] + [t for t in json.loads(paper["topic_ids"]) if t != old["topic_id"]]
+    ref = _item_ref(item)
+    old = _ref_row(conn, ref)
+    if not old:
+        raise EngineError("That question is no longer available, so it cannot be replaced.")
+    old_topic = old["topic_id"] or item["topic_id"]
+    lib_mask = _paper_lib_mask(conn, paper, library_exams)
+    if old["passage"]:
+        return _replace_passage(conn, paper, item, old["passage"], old_topic, lib_mask)
+    in_paper = [_item_ref(r) for r in conn.execute("SELECT * FROM paper_items WHERE paper_id = ?", (paper_id,))]
+    banned = set(in_paper) | set(_replaced_refs(conn, paper_id)) | {ref}
+    topics = [old_topic] + [t for t in json.loads(paper["topic_ids"]) if t != old_topic]
+    keys = _topic_keys(conn, topics) if lib_mask else {}
     n_done = conn.execute("SELECT COUNT(*) FROM paper_replacements WHERE paper_id = ?", (paper_id,)).fetchone()[0]
     rng = random.Random(paper["seed"] * 1_000_003 + item_id * 101 + n_done)
 
     new_row, topic_changed = None, False
     for step, topic in enumerate(topics):
-        rows = conn.execute(
-            "SELECT id, difficulty, status FROM questions WHERE workspace_id=? AND topic_id=? AND qtype=? "
-            "AND passage_id IS NULL AND status IN ('fresh','set_aside')", (paper["workspace_id"], topic, old["qtype"])).fetchall()
-        rows = [r for r in rows if r["id"] not in banned]
+        rows = [r for r in _single_pool(conn, paper["workspace_id"], topic, old["qtype"], ("fresh", "set_aside"),
+                                        keys.get(topic), lib_mask) if r["id"] not in banned]
         for tier in ("fresh", "set_aside"):  # fresh questions first, earlier-replaced ones second
             pool = [(r["id"], r["difficulty"]) for r in rows if r["status"] == tier]
             if pool:
@@ -790,32 +896,41 @@ def replace_item(conn, paper_id, item_id):
     if not new_row:
         raise EngineError("No replacement is available: every other question of this type is used up or already in the paper.")
 
-    conn.execute("UPDATE questions SET status='set_aside', aside_count=0 WHERE id = ?", (old["id"],))
-    conn.execute("UPDATE paper_items SET question_id=?, topic_id=?, part='cur' WHERE id=?", (new_row[0], new_topic, item_id))
-    conn.execute("INSERT INTO paper_replacements (paper_id, topic_id, old_qid, new_qid) VALUES (?,?,?,?)",
-                 (paper_id, old["topic_id"], old["id"], new_row[0]))
-    return {"new_question_id": new_row[0], "topic_changed": topic_changed}
+    new_ref = new_row[0]
+    _set_status(conn, paper["workspace_id"], [ref], "set_aside")
+    conn.execute("UPDATE paper_items SET question_id=?, lib_qid=?, source_kind=?, topic_id=?, part='cur' WHERE id=?",
+                 _item_values(new_ref) + (new_topic, item_id))
+    _log_replacement(conn, paper_id, old_topic, ref, new_ref)
+    return {"new_question_id": new_ref if new_ref > 0 else None, "new_library_id": -new_ref if new_ref < 0 else None,
+            "topic_changed": topic_changed}
 
 
-def _replace_passage(conn, paper, item, old):
+def _replace_passage(conn, paper, item, pref, old_topic, lib_mask):
     """Swap a whole paragraph (with all its questions) for another one. Same rules as a single question:
     fresh paragraphs first, then earlier-replaced ones, never used-up ones, never one rejected in this paper."""
-    paper_id, pid = paper["id"], old["passage_id"]
-    in_paper = {r[0] for r in conn.execute(
-        "SELECT DISTINCT q.passage_id FROM paper_items i JOIN questions q ON q.id = i.question_id "
-        "WHERE i.paper_id = ? AND q.passage_id IS NOT NULL", (paper_id,))}
-    rejected = {r[0] for r in conn.execute(
-        "SELECT DISTINCT q.passage_id FROM paper_replacements r JOIN questions q ON q.id = r.old_qid "
-        "WHERE r.paper_id = ? AND q.passage_id IS NOT NULL", (paper_id,))}
-    banned = in_paper | rejected | {pid}
+    paper_id = paper["id"]
+    items = conn.execute("SELECT * FROM paper_items WHERE paper_id = ?", (paper_id,)).fetchall()
+    passage_of = {}
+    for r in items:
+        row = _ref_row(conn, _item_ref(r))
+        passage_of[r["id"]] = row["passage"] if row else None
+    in_paper = {p for p in passage_of.values() if p}
+    rejected = set()
+    for old_ref in _replaced_refs(conn, paper_id):
+        row = _ref_row(conn, old_ref)
+        if row and row["passage"]:
+            rejected.add(row["passage"])
+    banned = in_paper | rejected | {pref}
     n_done = conn.execute("SELECT COUNT(*) FROM paper_replacements WHERE paper_id = ?", (paper_id,)).fetchone()[0]
     rng = random.Random(paper["seed"] * 1_000_003 + item["id"] * 101 + n_done)
-    old_level = max(1, min(3, int(round(conn.execute("SELECT AVG(difficulty) FROM questions WHERE passage_id = ?",
-                                                      (pid,)).fetchone()[0]))))
-    topics = [old["topic_id"]] + [t for t in json.loads(paper["topic_ids"]) if t != old["topic_id"]]
-    new_pid, new_topic, changed = None, old["topic_id"], False
+    members = _unit_refs(conn, pref)
+    levels = [(_ref_row(conn, m) or {"difficulty": 2})["difficulty"] for m in members] or [2]
+    old_level = max(1, min(3, int(round(sum(levels) / len(levels)))))
+    topics = [old_topic] + [t for t in json.loads(paper["topic_ids"]) if t != old_topic]
+    keys = _topic_keys(conn, topics) if lib_mask else {}
+    new_pid, new_topic, changed = None, old_topic, False
     for step, topic in enumerate(topics):
-        units = [u for u in passage_units(conn, paper["workspace_id"], topic) if u[0] not in banned]
+        units = [u for u in _unit_pool(conn, paper["workspace_id"], topic, keys.get(topic), lib_mask) if u[0] not in banned]
         for tier in ("fresh", "set_aside"):
             pool = [(p, d) for p, d, st in units if st == tier]
             if pool:
@@ -826,24 +941,22 @@ def _replace_passage(conn, paper, item, old):
             break
     if not new_pid:
         raise EngineError("No replacement paragraph is available: every other paragraph is used up or already in the paper.")
-    old_rows = conn.execute(
-        "SELECT i.id, i.question_id, i.pos FROM paper_items i JOIN questions q ON q.id = i.question_id "
-        "WHERE i.paper_id = ? AND i.section_idx = ? AND q.passage_id = ? ORDER BY i.pos, i.id",
-        (paper_id, item["section_idx"], pid)).fetchall()
-    new_ids = [r[0] for r in conn.execute("SELECT id FROM questions WHERE passage_id = ? ORDER BY passage_pos, id", (new_pid,))]
+    old_rows = sorted((r for r in items if r["section_idx"] == item["section_idx"] and passage_of[r["id"]] == pref),
+                      key=lambda r: (r["pos"], r["id"]))
+    new_refs = _unit_refs(conn, new_pid)
     first_pos = old_rows[0]["pos"]
-    conn.execute("UPDATE questions SET status='set_aside', aside_count=0 WHERE passage_id = ?", (pid,))
+    _set_status(conn, paper["workspace_id"], members, "set_aside")
     conn.execute("DELETE FROM paper_items WHERE id IN (%s)" % ",".join("?" * len(old_rows)), [r["id"] for r in old_rows])
-    for qid in new_ids:
-        conn.execute("INSERT INTO paper_items (paper_id, section_idx, pos, question_id, topic_id, part) VALUES (?,?,?,?,?,'cur')",
-                     (paper_id, item["section_idx"], first_pos, qid, new_topic))
+    for ref in new_refs:
+        conn.execute("INSERT INTO paper_items (paper_id, section_idx, pos, question_id, lib_qid, source_kind, topic_id, part) "
+                     "VALUES (?,?,?,?,?,?,?,'cur')", (paper_id, item["section_idx"], first_pos) + _item_values(ref) + (new_topic,))
     for pos, (row_id,) in enumerate(conn.execute(  # renumber the section so positions stay 0, 1, 2 ...
             "SELECT id FROM paper_items WHERE paper_id = ? AND section_idx = ? ORDER BY pos, id",
             (paper_id, item["section_idx"])).fetchall()):
         conn.execute("UPDATE paper_items SET pos = ? WHERE id = ?", (pos, row_id))
-    conn.execute("INSERT INTO paper_replacements (paper_id, topic_id, old_qid, new_qid) VALUES (?,?,?,?)",
-                 (paper_id, old["topic_id"], old_rows[0]["question_id"], new_ids[0]))
-    return {"new_question_id": new_ids[0], "topic_changed": changed}
+    _log_replacement(conn, paper_id, old_topic, _item_ref(old_rows[0]), new_refs[0])
+    return {"new_question_id": new_refs[0] if new_refs[0] > 0 else None,
+            "new_library_id": -new_refs[0] if new_refs[0] < 0 else None, "topic_changed": changed}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -855,16 +968,20 @@ def finalize_paper(conn, paper_id):
     if not paper or paper["status"] != "draft":
         raise EngineError("Only a draft paper can be finalized.")
     ws_id = paper["workspace_id"]
-    items = conn.execute(
-        "SELECT i.*, q.qtype, q.passage_id FROM paper_items i JOIN questions q ON q.id = i.question_id WHERE i.paper_id = ?",
-        (paper_id,)).fetchall()
+    ws = workspace_row(conn, ws_id)
+    items = conn.execute("SELECT * FROM paper_items WHERE paper_id = ?", (paper_id,)).fetchall()
     groups = {}
     for it in items:  # paragraph questions run their own cycle, apart from single questions of the same type
-        groups.setdefault((it["topic_id"], "paragraph" if it["passage_id"] else it["qtype"]), []).append(it)
+        ref = _item_ref(it)
+        row = _ref_row(conn, ref)
+        if not row:
+            raise EngineError("A PYQ library question in this paper is not available right now. Try again later.")
+        groups.setdefault((it["topic_id"], "paragraph" if row["passage"] else row["qtype"]), []).append(ref)
+    keys = _topic_keys(conn, list({t for t, _ in groups}))
     in_paper = set()
-    for (topic, qtype), members in groups.items():
-        if any(m["part"] == "next" for m in members):
-            # the cycle for this topic and type ran out: everything becomes fresh again,
+    for (topic, qtype), refs in groups.items():
+        if any(it["part"] == "next" for it in items if it["topic_id"] == topic and _item_ref(it) in refs):
+            # the cycle for this topic and type ran out: everything becomes fresh again (bank and library),
             # except the questions of this very paper
             if qtype == "paragraph":
                 conn.execute("UPDATE questions SET status='fresh' WHERE workspace_id=? AND topic_id=? "
@@ -872,24 +989,33 @@ def finalize_paper(conn, paper_id):
             else:
                 conn.execute("UPDATE questions SET status='fresh' WHERE workspace_id=? AND topic_id=? AND qtype=? "
                              "AND passage_id IS NULL AND status='used'", (ws_id, topic, qtype))
-        for m in members:
-            conn.execute("UPDATE questions SET status='used', aside_count=0, times_used=times_used+1 WHERE id=?",
-                         (m["question_id"],))
-            in_paper.add(m["question_id"])
+            if keys.get(topic):
+                library.reset_cycle(conn, ws_id, keys[topic], qtype)
+        _set_status(conn, ws_id, refs, "used", count_use=True)
+        in_paper.update(refs)
 
-    # return rule for set-aside questions
+    # return rule for set-aside questions (bank and library alike)
     paper_topics = set(json.loads(paper["topic_ids"]))
     replaced_topics = {r["topic_id"] for r in conn.execute(
         "SELECT topic_id FROM paper_replacements WHERE paper_id = ?", (paper_id,))}
-    for q in conn.execute("SELECT id, topic_id, aside_count FROM questions WHERE workspace_id=? AND status='set_aside'",
-                          (ws_id,)).fetchall():
-        if q["id"] in in_paper or q["topic_id"] not in paper_topics:
+    aside = [(q["id"], q["topic_id"], q["aside_count"]) for q in conn.execute(
+        "SELECT id, topic_id, aside_count FROM questions WHERE workspace_id=? AND status='set_aside'", (ws_id,))]
+    if library.attached(conn):
+        topic_of = {r["master_key"]: r["id"] for r in conn.execute(
+            "SELECT id, master_key FROM topics WHERE subject_id = ? AND master_key IS NOT NULL", (ws["subject_id"],))}
+        for r in conn.execute("SELECT u.lib_qid, u.aside_count, q.topic_key FROM library_usage u "
+                              "JOIN lib.questions q ON q.id = u.lib_qid WHERE u.workspace_id = ? AND u.status = 'set_aside'", (ws_id,)):
+            aside.append((-r["lib_qid"], topic_of.get(r["topic_key"]), r["aside_count"]))
+    for ref, topic, aside_count in aside:
+        if ref in in_paper or topic not in paper_topics:
             continue
-        count = 0 if q["topic_id"] in replaced_topics else q["aside_count"] + 1
+        count = 0 if topic in replaced_topics else aside_count + 1
         if count >= ASIDE_PAPERS:
-            conn.execute("UPDATE questions SET status='fresh', aside_count=0 WHERE id=?", (q["id"],))
+            _set_status(conn, ws_id, [ref], "fresh")
+        elif ref > 0:
+            conn.execute("UPDATE questions SET aside_count=? WHERE id=?", (count, ref))
         else:
-            conn.execute("UPDATE questions SET aside_count=? WHERE id=?", (count, q["id"]))
+            conn.execute("UPDATE library_usage SET aside_count=? WHERE workspace_id=? AND lib_qid=?", (count, ws_id, -ref))
     conn.execute("UPDATE papers SET status='final', finalized_at=? WHERE id=?", (time.time(), paper_id))
 
 
@@ -906,6 +1032,9 @@ def discard_paper(conn, paper_id):
 # Read a paper with its questions
 # ----------------------------------------------------------------------------------------------
 
+MISSING_LIBRARY_TEXT = "(This PYQ library question is not available right now.)"
+
+
 def paper_detail(conn, paper_id):
     paper = conn.execute(
         """SELECT p.*, w.teacher_id, s.name AS subject_name, b.name AS batch_name
@@ -915,23 +1044,42 @@ def paper_detail(conn, paper_id):
     if not paper:
         raise EngineError("Paper not found.")
     spec = json.loads(paper["spec"])
-    rows = conn.execute(
-        """SELECT i.id AS item_id, i.section_idx, i.pos, i.part, q.*, t.name AS topic
-           FROM paper_items i JOIN questions q ON q.id = i.question_id JOIN topics t ON t.id = q.topic_id
-           WHERE i.paper_id = ? ORDER BY i.section_idx, i.pos""", (paper_id,)).fetchall()
+    items = conn.execute("SELECT i.*, t.name AS item_topic FROM paper_items i JOIN topics t ON t.id = i.topic_id "
+                         "WHERE i.paper_id = ? ORDER BY i.section_idx, i.pos", (paper_id,)).fetchall()
     sections = [dict(sec, items=[]) for sec in spec["sections"]]
     passages = {}
-    for r in rows:
-        if r["passage_id"] and r["passage_id"] not in passages:
-            p = conn.execute("SELECT text, figure_id FROM passages WHERE id = ?", (r["passage_id"],)).fetchone()
-            passages[r["passage_id"]] = {"text": p["text"], "figure_id": p["figure_id"]}
+    for it in items:
+        if it["source_kind"] == "own":
+            r = conn.execute("SELECT q.*, t.name AS topic FROM questions q JOIN topics t ON t.id = q.topic_id WHERE q.id = ?",
+                             (it["question_id"],)).fetchone()
+            pref = r["passage_id"]
+            if pref and pref not in passages:
+                p = conn.execute("SELECT text, figure_id FROM passages WHERE id = ?", (pref,)).fetchone()
+                passages[pref] = {"text": p["text"], "figure_id": p["figure_id"],
+                                  "figure_url": f"/api/figures/{p['figure_id']}" if p["figure_id"] else None}
+            figure_url = f"/api/figures/{r['figure_id']}" if r["figure_id"] else None
+            source_ref = r["source_ref"] if r["source"] == "pyq" else ""
+            topic, qid = r["topic"], r["id"]
+        else:
+            r = library.question(conn, it["lib_qid"])
+            if r is None:  # the library file is missing: show a placeholder rather than fail
+                r = {"qtype": "numerical", "difficulty": 2, "text": MISSING_LIBRARY_TEXT, "figure": "", "opt_a": "", "opt_b": "",
+                     "opt_c": "", "opt_d": "", "extra": "", "passage_id": None, "answer": "", "solution": "", "source_ref": ""}
+            pref = -r["passage_id"] if r["passage_id"] else None
+            if pref and pref not in passages:
+                p = conn.execute("SELECT text, figure FROM lib.passages WHERE id = ?", (-pref,)).fetchone()
+                passages[pref] = {"text": p["text"], "figure_id": None,
+                                  "figure_url": f"/api/library/figures/p{-pref}" if p["figure"] else None}
+            figure_url = f"/api/library/figures/q{it['lib_qid']}" if r["figure"] else None
+            source_ref, topic, qid = r["source_ref"] or "PYQ library", it["item_topic"], None
         left, right = matrix_parts(r["extra"])
-        sections[r["section_idx"]]["items"].append({
-            "item_id": r["item_id"], "question_id": r["id"], "topic": r["topic"], "qtype": r["qtype"],
-            "difficulty": r["difficulty"], "text": r["text"], "figure_id": r["figure_id"],
-            "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]],
-            "left": left, "right": right, "passage_id": r["passage_id"],
-            "answer": r["answer"], "solution": r["solution"], "part": r["part"]})
+        sections[it["section_idx"]]["items"].append({
+            "item_id": it["id"], "question_id": qid, "lib_qid": it["lib_qid"], "source_kind": it["source_kind"],
+            "source_ref": source_ref, "topic": topic, "qtype": r["qtype"],
+            "difficulty": r["difficulty"], "text": r["text"], "figure_id": r["figure_id"] if it["source_kind"] == "own" else None,
+            "figure_url": figure_url, "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]],
+            "left": left, "right": right, "passage_id": pref,
+            "answer": r["answer"], "solution": r["solution"], "part": it["part"]})
     for sec in sections:
         ids = {i["passage_id"] for i in sec["items"] if i["passage_id"]}
         if ids:
@@ -945,6 +1093,7 @@ def paper_detail(conn, paper_id):
             "title": paper["title"], "status": paper["status"], "seed": paper["seed"],
             "subject": paper["subject_name"], "batch": paper["batch_name"], "topics": topics,
             "sections": sections, "total_marks": total, "notes": json.loads(paper["notes"]),
+            "use_library": bool(paper["use_library"]), "library_items": sum(1 for it in items if it["source_kind"] == "library"),
             "replacements": n_replaced, "created_at": paper["created_at"], "finalized_at": paper["finalized_at"]}
 
 

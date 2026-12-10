@@ -23,6 +23,7 @@ import db
 import engine
 import figures
 import imports
+import library
 import syllabus
 import tenancy
 
@@ -133,6 +134,11 @@ def topic_list(conn, subject_id, ws_id=None):
 WS_SELECT = """SELECT w.*, s.name AS subject_name, b.name AS batch_name, u.name AS teacher_name
                FROM workspaces w JOIN subjects s ON s.id = w.subject_id JOIN batches b ON b.id = w.batch_id
                JOIN users u ON u.id = w.teacher_id"""
+
+
+def exams(ctx):
+    """The exams the institute has now (its entitlements)."""
+    return list(ctx.institute["licence"]["exams"]) if ctx.institute else []
 
 
 def own_workspace(ctx, ws_id):
@@ -583,7 +589,79 @@ def ws_stats(ctx, ws):
     untagged = ctx.conn.execute(
         "SELECT COUNT(*) FROM questions WHERE workspace_id = ? AND difficulty_auto = 0", (ws,)).fetchone()[0]
     return {"topics": engine.bank_stats(ctx.conn, ws), "counts": workspace_counts(ctx.conn, ws),
-            "untagged": untagged, "ai": {"enabled": ai.enabled(), "model": ai.model_name()}}
+            "untagged": untagged, "ai": {"enabled": ai.enabled(), "model": ai.model_name()},
+            "library": library_stats(ctx, ws)}
+
+
+def library_stats(ctx, ws):
+    """What the PYQ library offers this workspace, per topic id: {available, total, topics: {id: types}}."""
+    m = library.mask(exams(ctx))
+    if not m or not library.attached(ctx.conn) or ctx.institute["licence"]["state"] != "active":
+        return {"available": False, "total": 0, "topics": {}}
+    by_key = library.stats(ctx.conn, ws, m)
+    topics = {}
+    for r in ctx.conn.execute("SELECT t.id, t.master_key FROM topics t JOIN workspaces w ON w.subject_id = t.subject_id "
+                              "WHERE w.id = ? AND t.kind = 'master' AND t.active = 1", (ws,)):
+        if r["master_key"] in by_key:
+            topics[str(r["id"])] = by_key[r["master_key"]]
+    total = sum(x["fresh"] + x["used"] + x["set_aside"] for ty in topics.values() for x in ty.values())
+    return {"available": True, "total": total, "topics": topics}
+
+
+@route("GET", r"/api/ws/(\d+)/library", role="teacher", access="write")
+def ws_library(ctx, ws):
+    """Browse the PYQ library questions this workspace may use (its subject's syllabus topics, the institute's
+    exams), with their state in this workspace. Not while the licence is read-only."""
+    ws = own_workspace(ctx, ws)
+    m = library.mask(exams(ctx))
+    keys = {r["master_key"]: r["id"] for r in ctx.conn.execute(
+        "SELECT t.id, t.master_key FROM topics t JOIN workspaces w ON w.subject_id = t.subject_id "
+        "WHERE w.id = ? AND t.kind = 'master' AND t.active = 1", (ws,))}
+    q = lambda k: (ctx.query.get(k, [""])[0] or "").strip()  # noqa: E731
+    topic_key = None
+    if q("topic"):
+        topic_key = next((k for k, tid in keys.items() if str(tid) == q("topic")), None)
+        if topic_key is None:
+            return {"questions": [], "total": 0, "available": library.attached(ctx.conn)}
+    try:
+        limit, offset = min(max(int(q("limit") or 30), 1), 100), max(int(q("offset") or 0), 0)
+    except ValueError:
+        raise ApiError(400, "limit and offset must be numbers.")
+    res = library.browse(ctx.conn, ws, m, set(keys), topic_key, q("qtype") or None, q("status") or None, q("q") or None, limit, offset)
+    out = []
+    for r in res["questions"]:
+        item = library.to_json(r)
+        item.update(topic_id=keys.get(r["topic_key"]), status=r["status"], times_used=r["times_used"],
+                    passage_text=r["passage_text"],
+                    passage_figure_url=f"/api/library/figures/p{r['passage_id']}" if r["passage_figure"] else None)
+        out.append(item)
+    return {"questions": out, "total": res["total"], "available": library.attached(ctx.conn)}
+
+
+@route("GET", r"/api/library/figures/([qp])(\d+)")
+def library_figure(ctx, kind, num):
+    """A library figure. Teachers of an institute with an active licence see figures of its exams; otherwise (and
+    for admins, who see finalized papers only) the figure must be on one of the institute's papers."""
+    if not library.attached(ctx.conn):
+        raise ApiError(404, "Figure not found.")
+    table = "questions" if kind == "q" else "passages"
+    row = ctx.conn.execute(f"SELECT id, figure, exam_mask FROM lib.{table} WHERE id = ?", (int(num),)).fetchone()
+    path = library.figure_file(row["figure"]) if row else None
+    if not path:
+        raise ApiError(404, "Figure not found.")
+    member = "i.lib_qid = ?" if kind == "q" else "i.lib_qid IN (SELECT id FROM lib.questions WHERE passage_id = ?)"
+    if ctx.user["role"] == "teacher":
+        allowed = (ctx.institute["licence"]["state"] == "active" and row["exam_mask"] & library.mask(exams(ctx))) or \
+            ctx.conn.execute("SELECT 1 FROM paper_items i JOIN papers p ON p.id = i.paper_id JOIN workspaces w ON w.id = p.workspace_id "
+                             f"WHERE w.teacher_id = ? AND {member}", (ctx.user["id"], int(num))).fetchone()
+    else:
+        allowed = ctx.conn.execute("SELECT 1 FROM paper_items i JOIN papers p ON p.id = i.paper_id "
+                                   f"WHERE p.status = 'final' AND {member}", (int(num),)).fetchone()
+    if not allowed:
+        raise ApiError(404, "Figure not found.")
+    mime = "image/jpeg" if path.endswith(".jpg") else "image/png" if path.endswith(".png") else "image/webp"
+    with open(path, "rb") as fh:
+        return Raw(mime, fh.read(), "private, max-age=86400, immutable")
 
 
 @route("POST", r"/api/ws/(\d+)/questions/topic", role="teacher")
@@ -648,7 +726,8 @@ def ws_generate(ctx, ws):
     try:
         pid = engine.generate_paper(ctx.conn, ws, int(b.get("template_id") or 0), b.get("topic_ids") or [],
                                     counts, str(b.get("title") or ""), b.get("seed"),
-                                    priorities=b.get("priorities"), levels=b.get("levels"))
+                                    priorities=b.get("priorities"), levels=b.get("levels"),
+                                    library_exams=exams(ctx) if b.get("library") else None)
     except (TypeError, ValueError):
         raise ApiError(400, "Check the counts and the seed: they must be whole numbers.")
     return {"paper_id": pid}
@@ -677,7 +756,7 @@ def paper_get(ctx, pid):
 @route("POST", r"/api/papers/(\d+)/replace", role="teacher")
 def paper_replace(ctx, pid):
     paper_for(ctx, pid, write=True)
-    return engine.replace_item(ctx.conn, int(pid), int(need(ctx.body, "item_id", "item_id")))
+    return engine.replace_item(ctx.conn, int(pid), int(need(ctx.body, "item_id", "item_id")), library_exams=exams(ctx))
 
 
 @route("POST", r"/api/papers/(\d+)/finalize", role="teacher", usage="papers_finalized")
@@ -879,6 +958,12 @@ def owner_password(ctx):
     ctx.conn.execute("UPDATE owners SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, digest, row["id"]))
     ctx.conn.execute("DELETE FROM owner_sessions WHERE owner_id = ? AND token != ?", (row["id"], ctx.user["token"]))
     return {"ok": True}
+
+
+@route("GET", r"/api/owner/library", role="owner")
+def owner_library(ctx):
+    """How many PYQs the shared library holds, by subject and exam (loaded with tools/library_load.py)."""
+    return library.summary()
 
 
 @route("GET", r"/api/owner/institutes", role="owner")
@@ -1087,6 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if conn:  # the institute's topics follow its exams (a no-op unless the exams or the syllabus changed)
                 syllabus.ensure_synced(conn, slug, inst["licence"]["exams"])
+                library.attach(conn)  # the shared PYQ library, read-only
             user = current_user(conn, token) if conn else None
             if rt.role is not None:
                 if not user:

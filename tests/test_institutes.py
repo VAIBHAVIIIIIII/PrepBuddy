@@ -291,7 +291,7 @@ class InstituteHttpTests(ServerCase):
         for rt in sorted(server.ROUTES, key=lambda r: order[r.method]):
             pattern = rt.pattern.pattern.strip("^$")
             for ident in ("1", "2", "3", "4"):
-                path = pattern.replace(r"(\d+)", ident).replace(server.OWNER_SLUG, "beta").replace("\\", "")
+                path = pattern.replace(r"(\d+)", ident).replace(server.OWNER_SLUG, "beta").replace("([qp])", "q").replace("\\", "")
                 for c in (teacher, admin):
                     raw = b"\x89PNG\r\n\x1a\n" + b"\0" * 64 if rt.raw else None
                     body = {"item_id": int(ident), "chunk": 0, "id": int(ident), "ids": [int(ident)], "kind": "photos",

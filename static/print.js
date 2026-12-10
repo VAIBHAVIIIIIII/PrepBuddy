@@ -22,7 +22,7 @@
 
   function questionNode(it, no) {
     const body = h('div', { class: 'body' }, mathText(it.text, 'div', 'text'),
-      it.figure_id ? h('img', { class: 'fig', src: '/api/figures/' + it.figure_id, alt: 'Figure for question ' + no }) : null);
+      it.figure_url ? h('img', { class: 'fig', src: it.figure_url, alt: 'Figure for question ' + no }) : null);
     if (it.qtype === 'matrix') {
       body.append(matrixNode(it.left, it.right), h('div', { class: 'blank' }, 'Answer: ________________'));
     } else if (it.qtype !== 'numerical') {
@@ -56,7 +56,7 @@
           if (groupId !== it.passage_id) {  // a paragraph is printed once, above its questions, and stays together
             const ps = sec.passages[String(it.passage_id)];
             groupId = it.passage_id;
-            group = h('div', { class: 'pgroup' }, passageNode(ps.text, ps.figure_id));
+            group = h('div', { class: 'pgroup' }, passageNode(ps.text, ps.figure_url));
             box.append(group);
           }
           group.append(questionNode(it, n));

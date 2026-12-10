@@ -215,7 +215,7 @@ async function viewWorkspace(id, tab, extra) {
   if (!ws) {
     return mount(shell(h('div', { class: 'card' }, h('p', {}, 'That workspace is not assigned to you.'), h('a', { class: 'btn', href: '#/' }, 'Back'))));
   }
-  const tabs = [['bank', 'Questions'], ['add', 'Add questions'], ['generate', 'Make a paper'], ['papers', 'Papers']];
+  const tabs = [['bank', 'Questions'], ['add', 'Add questions'], ['library', 'PYQ library'], ['generate', 'Make a paper'], ['papers', 'Papers']];
   const body = h('div');
   mount(shell(
     h('div', { class: 'crumbs' }, h('a', { href: '#/' }, 'Workspaces')),
@@ -224,7 +224,7 @@ async function viewWorkspace(id, tab, extra) {
     h('nav', { class: 'tabs', 'aria-label': 'Workspace sections' }, tabs.map(([key, label]) =>
       h('a', { href: '#/ws/' + id + '/' + key, 'aria-current': key === tab || (tab === 'review' && key === 'add') ? 'page' : null }, label))),
     body));
-  const views = { bank: tabBank, add: tabAdd, review: tabReview, generate: tabGenerate, papers: tabPapers };
+  const views = { bank: tabBank, add: tabAdd, review: tabReview, library: tabLibrary, generate: tabGenerate, papers: tabPapers };
   await (views[tab] || tabBank)(ws, body, extra);
 }
 
@@ -987,7 +987,24 @@ async function tabReview(ws, body, batchId) {
 
 async function tabGenerate(ws, body) {
   const stats = await api('GET', `/api/ws/${ws.id}/stats`);
-  const byTopic = Object.fromEntries(stats.topics.map((t) => [t.topic_id, t.types]));
+  const lib = stats.library || { available: false, total: 0, topics: {} };
+  const useLib = lib.available && lib.total > 0 && state.useLibrary !== false;
+  // Counts per topic and type: the bank, plus the PYQ library when it is switched on.
+  const byTopic = Object.fromEntries(stats.topics.map((t) => [t.topic_id, JSON.parse(JSON.stringify(t.types))]));
+  if (useLib) {
+    Object.entries(lib.topics).forEach(([tid, types]) => {
+      const mine = byTopic[tid] || (byTopic[tid] = {});
+      Object.entries(types).forEach(([qt, x]) => {
+        const m = mine[qt] || (mine[qt] = { fresh: 0, used: 0, set_aside: 0, levels: { 1: 0, 2: 0, 3: 0 } });
+        ['fresh', 'used', 'set_aside'].forEach((k) => { m[k] += x[k]; });
+        [1, 2, 3].forEach((l) => { m.levels[l] = (m.levels[l] || 0) + (x.levels[l] || 0); });
+      });
+    });
+  }
+  const libToggle = lib.available && lib.total > 0 ? h('label', { class: 'lib-toggle' },
+    h('input', { type: 'checkbox', checked: useLib, onchange: (e) => { state.useLibrary = e.target.checked; body.replaceChildren(); tabGenerate(ws, body); } }),
+    h('span', {}, h('strong', {}, 'Also use the PYQ library'), h('span', { class: 'small muted' },
+      ` ${lib.total} past-year question${lib.total === 1 ? '' : 's'} for your institute's exams. They are not copied into your bank; the paper only points at them, and they follow the same no-repeat rules.`))) : null;
   const tplSelect = h('select', {}, state.templates.map((t) => h('option', { value: t.id }, t.name)));
   const title = h('input', { type: 'text', value: `${ws.subject} ${ws.batch} test` });
   const seed = h('input', { type: 'number', placeholder: 'Leave empty for a random draw' });
@@ -1158,7 +1175,7 @@ async function tabGenerate(ws, body) {
     topic_ids.forEach((tid) => { priorities[tid] = prios.get(tid) || 2; });
     try {
       const r = await api('POST', `/api/ws/${ws.id}/generate`, { template_id: Number(tplSelect.value), topic_ids,
-        counts: cnt, levels, priorities, title: title.value, seed: seed.value === '' ? null : Number(seed.value) });
+        counts: cnt, levels, priorities, title: title.value, seed: seed.value === '' ? null : Number(seed.value), library: useLib });
       location.hash = '#/paper/' + r.paper_id;
     } catch (e) { err.textContent = e.message; }
   } },
@@ -1170,7 +1187,7 @@ async function tabGenerate(ws, body) {
     h('div', { class: 'row', style: 'margin-left:auto' },
       h('button', { class: 'btn small', type: 'button', onclick: () => { picks.forEach((cb) => { if (!cb.disabled) cb.checked = true; }); paintPriorities(); updateAvail(); paintChapters(); } }, 'Select all'),
       h('button', { class: 'btn small', type: 'button', onclick: () => { picks.forEach((cb) => { cb.checked = false; }); paintPriorities(); updateAvail(); paintChapters(); } }, 'Clear'))),
-    topicBox),
+    libToggle, topicBox),
   h('section', { class: 'step' }, h('div', { class: 'step-head' },
     h('span', { class: 'step-no' }, '2'), h('h2', {}, 'Topic priority'),
     h('span', { class: 'muted' }, 'A high-priority topic takes more of the paper than a low one. Equal priorities spread evenly.')),
@@ -1182,6 +1199,83 @@ async function tabGenerate(ws, body) {
   h('details', {}, h('summary', {}, 'Advanced'), field('Draw number (seed)', seed, 'The same number on the same bank gives the same paper.')),
   err,
   h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Make draft paper'))));
+}
+
+// The shared PYQ library: read-only, for the institute's exams and this subject's syllabus topics. Questions are
+// never copied into the bank; "Make a paper" can draw on them, and each one's state here is this workspace's.
+async function tabLibrary(ws, body) {
+  const filters = { topic: '', qtype: '', status: '', q: '' };
+  const list = h('div');
+  const count = h('span', { class: 'muted' });
+  const more = h('button', { class: 'btn', type: 'button', hidden: true }, 'Show more');
+  let offset = 0;
+  let lastPassage = null;
+  const examNames = ((state.licence && state.licence.exams) || []).map((e) => EXAM_SHORT[e] || e).join(', ');
+
+  async function load(reset) {
+    if (reset) { offset = 0; lastPassage = null; list.replaceChildren(); }
+    const qs = new URLSearchParams({ limit: 30, offset });
+    Object.entries(filters).forEach(([k, v]) => { if (v) qs.set(k, v); });
+    const data = await attempt(() => api('GET', `/api/ws/${ws.id}/library?${qs}`));
+    if (!data) return;
+    if (!data.available) {
+      list.replaceChildren(h('div', { class: 'card empty' }, 'The PYQ library is not set up yet. The platform owner loads it.'));
+      count.textContent = '';
+      return;
+    }
+    data.questions.forEach((q) => {
+      if (q.passage_id && lastPassage !== q.passage_id) {
+        lastPassage = q.passage_id;
+        list.append(h('div', { class: 'q pcard' }, passageNode(q.passage_text, q.passage_figure_url)));
+      } else if (!q.passage_id) lastPassage = null;
+      list.append(libraryCard(ws, q));
+    });
+    offset += data.questions.length;
+    more.hidden = offset >= data.total;
+    count.textContent = data.total + (data.total === 1 ? ' question' : ' questions');
+    if (!data.total) list.replaceChildren(h('div', { class: 'card empty' }, 'No library questions match.'));
+  }
+  more.onclick = () => load(false);
+  const sel = (key, label, options) => h('select', { 'aria-label': label, onchange: (e) => { filters[key] = e.target.value; load(true); } },
+    options.map(([v, l]) => h('option', { value: v }, l)));
+  let timer;
+  body.append(
+    h('p', { class: 'muted' }, `Past-year questions of ${examNames || 'your exams'}, shared by every institute and kept by the platform. ` +
+      'You cannot edit them, and they are not copied into your bank. Tick "Also use the PYQ library" on "Make a paper" to draw on them; ' +
+      'what you use is tracked for this batch the same way as your own questions.'),
+    h('div', { class: 'row', style: 'margin:1rem 0 0' },
+      h('select', { 'aria-label': 'Topic', onchange: (e) => { filters.topic = e.target.value; load(true); } },
+        h('option', { value: '' }, 'All topics'), topicOptions(Object.assign({}, ws, { topics: ws.topics.filter((t) => t.kind === 'master') }))),
+      sel('qtype', 'Type', [['', 'All types']].concat(Object.entries(QTYPE), [['comprehension', 'Paragraph questions']])),
+      sel('status', 'State', [['', 'Any state'], ['fresh', 'Fresh'], ['used', 'Used'], ['set_aside', 'Set aside']])),
+    h('div', { class: 'row', style: 'margin:.8rem 0' }, h('div', { class: 'grow' },
+      h('input', { type: 'search', placeholder: 'Search question text', 'aria-label': 'Search',
+        oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { filters.q = e.target.value; load(true); }, 250); } })), count),
+    list, h('div', { style: 'margin-top:1rem' }, more));
+  await load(true);
+}
+
+function libraryCard(ws, q) {
+  const letters = new Set(q.answer.split(','));
+  const detail = h('div', { hidden: true },
+    q.qtype === 'numerical' || q.qtype === 'matrix' ? h('div', { class: 'answer-line' }, 'Answer: ' + q.answer)
+      : h('ul', { class: 'opts' }, q.options.map((o, i) => h('li', { class: letters.has('ABCD'[i]) ? 'correct' : '' },
+        h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span')))),
+    q.solution ? h('div', { class: 'small muted', style: 'margin-top:.5rem' }, 'Solution: ', mathText(q.solution, 'span')) : null);
+  const options = q.qtype === 'numerical' || q.qtype === 'matrix' ? null : h('ul', { class: 'opts' }, q.options.map((o, i) =>
+    h('li', {}, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span'))));
+  const toggle = h('button', { class: 'btn small', type: 'button', onclick: () => {
+    detail.hidden = !detail.hidden; if (options) options.hidden = !detail.hidden; toggle.textContent = detail.hidden ? 'Show answer' : 'Hide answer';
+  } }, 'Show answer');
+  return h('article', { class: 'q' + (q.passage_id ? ' sub' : '') },
+    h('div', { class: 'q-meta' }, q.passage_id ? chip('Question ' + q.passage_pos) : chip(topicName(ws, q.topic_id) || 'Topic'),
+      chip(QTYPE[q.qtype]), chip(LEVEL[q.difficulty]), chip(STATUS[q.status], q.status),
+      chip(q.source_ref || q.exams.map((e) => EXAM_SHORT[e] || e).join(', '), 'lib'),
+      q.times_used ? chip('used ' + q.times_used + 'x') : null),
+    mathText(q.text, 'div', 'q-text'),
+    q.qtype === 'matrix' ? matrixNode(q.left, q.right) : null,
+    q.figure_url ? h('img', { class: 'fig', src: q.figure_url, alt: 'Figure for this question', loading: 'lazy' }) : null,
+    options, detail, h('div', { class: 'q-actions' }, toggle));
 }
 
 async function tabPapers(ws, body) {
@@ -1208,10 +1302,11 @@ async function viewPaper(id) {
     const ans = h('div', { class: 'answer-line ans', hidden: true }, 'Answer: ' + it.answer);
     return h('div', { class: 'pq' }, h('div', { class: 'pq-no' }, number + '.'),
       h('div', { class: 'pq-body' },
-        h('div', { class: 'q-meta' }, chip(it.topic), chip(LEVEL[it.difficulty]), it.part === 'next' ? chip('repeat: topic round restarted', 'set_aside') : null),
+        h('div', { class: 'q-meta' }, chip(it.topic), chip(LEVEL[it.difficulty]), it.part === 'next' ? chip('repeat: topic round restarted', 'set_aside') : null,
+          it.source_kind === 'library' ? chip('PYQ library' + (it.source_ref && it.source_ref !== 'PYQ library' ? ': ' + it.source_ref : ''), 'lib') : it.source_ref ? chip('PYQ: ' + it.source_ref) : null),
         mathText(it.text, 'div', 'q-text'),
         it.qtype === 'matrix' ? matrixNode(it.left, it.right) : null,
-        it.figure_id ? h('img', { class: 'fig', src: '/api/figures/' + it.figure_id, alt: 'Figure for question ' + number }) : null,
+        it.figure_url ? h('img', { class: 'fig', src: it.figure_url, alt: 'Figure for question ' + number }) : null,
         it.qtype === 'numerical' || it.qtype === 'matrix' ? null : h('ul', { class: 'opts' }, it.options.map((o, i) =>
           h('li', { 'data-letter': 'ABCD'[i], 'data-correct': letters.has('ABCD'[i]) ? '1' : '' }, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span')))),
         ans, withReplace ? replaceTools(it, 'Replace this question') : null));
@@ -1236,7 +1331,7 @@ async function viewPaper(id) {
       if (groupId !== it.passage_id) {
         const ps = sec.passages[String(it.passage_id)];
         groupId = it.passage_id;
-        group = h('div', { class: 'pgroup' }, passageNode(ps.text, ps.figure_id), replaceTools(it, 'Replace this paragraph'));
+        group = h('div', { class: 'pgroup' }, passageNode(ps.text, ps.figure_url), replaceTools(it, 'Replace this paragraph'));
         sheet.append(group);
       }
       group.append(itemNode(it, n, false));

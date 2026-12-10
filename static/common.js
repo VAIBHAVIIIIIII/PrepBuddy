@@ -166,7 +166,9 @@ function matrixEditor(v, onInput) {
 }
 
 // A paragraph shown above its questions, with the figure if it has one.
-function passageNode(text, figureId) {
+// figure: a figure id of the bank, or the URL of a figure (PYQ library figures have their own address)
+function passageNode(text, figure) {
+  const src = !figure ? null : (String(figure).startsWith('/') ? figure : '/api/figures/' + figure);
   return h('div', { class: 'passage' }, h('div', { class: 'passage-label' }, 'Paragraph'), mathText(text, 'div', 'passage-text'),
-    figureId ? h('img', { class: 'fig', src: '/api/figures/' + figureId, alt: 'Figure for the paragraph' }) : null);
+    src ? h('img', { class: 'fig', src, alt: 'Figure for the paragraph' }) : null);
 }
