@@ -316,6 +316,86 @@ def multi(topic, k):
             "solution": "Check each statement against the definition."}
 
 
+# ---- matrix match and paragraph demos (Kinematics and Quadratic Equations only) ----
+def kin_matrix():
+    for _ in range(50):
+        u, a, t = rng.randint(2, 9), rng.randint(1, 4), rng.randint(2, 5)
+        s_ = u * t + a * t * t / 2
+        vals = [u + a * t, s_, s_ / t, a * t]
+        if len(set(vals)) == 4:
+            break
+    left = [f"Velocity after ${t}$ s", f"Displacement in ${t}$ s", f"Average velocity over ${t}$ s", f"Change in velocity in ${t}$ s"]
+    order = list(range(4))
+    rng.shuffle(order)  # order[j] = which left item column II entry j answers
+    right = [f"${num(vals[i])}$ {'m' if i == 1 else 'm/s'}" for i in order]
+    pairs = {i: "PQRS"[order.index(i)] for i in range(4)}
+    return {"qtype": "matrix", "difficulty": rng.choice([2, 3]),
+            "text": f"A particle starts with speed ${u}$ m/s and a uniform acceleration of ${a}$ m/s$^2$. Match the quantities in Column I with Column II.",
+            "left": left, "right": right, "answer": ";".join(f"{'ABCD'[i]}-{pairs[i]}" for i in range(4)),
+            "solution": "Use $v=u+at$ and $s=ut+\\frac12 at^2$."}
+
+
+def quad_matrix():
+    for _ in range(50):
+        pairs = [(rng.randint(1, 6), rng.randint(1, 6)) for _ in range(4)]
+        sums = [p + q for p, q in pairs]
+        if len(set(sums)) == 4:
+            break
+    order = list(range(4))
+    rng.shuffle(order)
+    left = [f"$x^2-{p + q}x+{p * q}=0$" for p, q in pairs]
+    right = [f"${sums[i]}$" for i in order]
+    return {"qtype": "matrix", "difficulty": 2,
+            "text": "Match each equation in Column I with the sum of its roots in Column II.", "left": left, "right": right,
+            "answer": ";".join(f"{'ABCD'[i]}-{'PQRS'[order.index(i)]}" for i in range(4)),
+            "solution": "The sum of the roots of $x^2-bx+c=0$ is $b$."}
+
+
+def kin_paragraph():
+    a, t = rng.randint(2, 6), rng.randint(3, 8)
+    return {"text": f"A car starts from rest and moves in a straight line with a constant acceleration of ${a}$ m/s$^2$ for ${t}$ s. It then moves at the speed it has reached.",
+            "questions": [
+                {"qtype": "numerical", "difficulty": 1, "text": "Find the speed of the car after the first stage in m/s.", "answer": num(a * t), "solution": "$v=at$"},
+                {"qtype": "numerical", "difficulty": 2, "text": "Find the distance covered in the first stage in m.", "answer": num(a * t * t / 2), "solution": "$s=\\frac12 at^2$"},
+                {"qtype": "mcq_single", "difficulty": 2, "text": "How far does the car go in the next ${t}$ s at constant speed?".replace("${t}", f"${t}"),
+                 "opt_a": f"${a * t * t}$ m", "opt_b": f"${a * t * t // 2 + 1}$ m", "opt_c": f"${a * t}$ m", "opt_d": f"${2 * a * t * t}$ m",
+                 "answer": "A", "solution": "Distance $= vt$."}]}
+
+
+def quad_paragraph():
+    p, q = rng.randint(1, 7), rng.randint(2, 9)
+    return {"text": f"Let $\\alpha$ and $\\beta$ be the roots of $x^2-{p + q}x+{p * q}=0$.",
+            "questions": [
+                {"qtype": "numerical", "difficulty": 1, "text": "Find $\\alpha+\\beta$.", "answer": num(p + q), "solution": "Sum of roots."},
+                {"qtype": "numerical", "difficulty": 1, "text": "Find $\\alpha\\beta$.", "answer": num(p * q), "solution": "Product of roots."},
+                {"qtype": "numerical", "difficulty": 3, "text": "Find $\\alpha^2+\\beta^2$.", "answer": num(p * p + q * q), "solution": "$(\\alpha+\\beta)^2-2\\alpha\\beta$"}]}
+
+
+EXTRAS = {"Kinematics": (kin_matrix, kin_paragraph), "Quadratic Equations": (quad_matrix, quad_paragraph)}
+
+
+def fill_extras(conn, ws_id, topic_ids, n_matrix=6, n_paragraphs=4):
+    added = 0
+    for topic, (matrix_gen, para_gen) in EXTRAS.items():
+        if topic not in topic_ids:
+            continue
+        for gen, target, kind in ((matrix_gen, n_matrix, "q"), (para_gen, n_paragraphs, "p")):
+            made, tries = 0, 0
+            while made < target and tries < target * 30:
+                tries += 1
+                item = gen()
+                try:
+                    if kind == "q":
+                        engine.add_question(conn, ws_id, dict(item, topic_id=topic_ids[topic]))
+                    else:
+                        engine.create_passage(conn, ws_id, dict(item, topic_id=topic_ids[topic]))
+                    made += 1
+                    added += 1
+                except engine.EngineError:
+                    pass
+    return added
+
+
 def fill(conn, ws_id, topic_ids, n_mcq=14, n_num=8, n_multi=5):
     added = 0
     for topic, (mcqs, nums) in GENERATORS.items():
@@ -347,7 +427,7 @@ def fill(conn, ws_id, topic_ids, n_mcq=14, n_num=8, n_multi=5):
                 added += 1
             except engine.EngineError:
                 pass
-    return added
+    return added + fill_extras(conn, ws_id, topic_ids)
 
 
 def main():

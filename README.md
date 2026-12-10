@@ -11,6 +11,7 @@ and reviewed by the teacher before they enter the bank.
 Needs Python 3.9 or newer. The app itself needs no packages. Reading PDFs needs one small one:
 
     pip install pypdf         # splits a PDF into a few pages per Gemini call
+    pip install pillow        # compresses figures (works without it, but stores them as uploaded)
     export GEMINI_API_KEY=... # turns on Gemini: difficulty tags, and reading PDFs and photos
     python3 seed_demo.py     # optional: demo teachers and a few hundred practice questions
     python3 server.py        # http://127.0.0.1:8000
@@ -30,10 +31,16 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
 - **Workspace** = one subject for one batch, owned by one teacher (the admin assigns it).
   A teacher sees only their own workspaces; the admin sees counts and finalized papers, never questions.
 - **Paper format** = one subject's part of a paper: sections, question types, counts, marks, negative
-  marking, difficulty mix. The admin edits formats; JEE Main style, JEE Advanced style and a custom
+  marking, difficulty mix. The admin edits formats; JEE Main style, JEE Advanced style, a JEE Advanced format with paragraph and matrix sections, and a custom
   chapter test are included as starting points. Check them against the current official pattern.
-- **Questions** support LaTeX between `$...$`. Types: single correct, multiple correct, numerical.
-  Duplicate question text in one bank is rejected.
+- **Questions** support LaTeX between `$...$`. Types: single correct, multiple correct, numerical,
+  and **matrix match** (Column I with 2 to 6 items labelled A, B, C..., Column II with 2 to 6 items labelled
+  P, Q, R...; the answer is written like `A-P,Q;B-R;C-S;D-T`). Duplicate question text in one bank is rejected
+  (a matrix question counts the columns as part of its text).
+- **Paragraph (comprehension) questions.** A paragraph with 1 to 6 questions (single, multiple or numerical).
+  The paragraph is one unit: it goes into a paper with all its questions, is used up as one, is set aside
+  and replaced as one, and has its own no-repeat cycle. In a paper format, a "Paragraph questions" section
+  counts paragraphs, and the marks apply to every question inside.
 - **Difficulty** is easy, medium or hard. Choose it yourself, or leave it on "Auto (Gemini)" and the
   Gemini API reads the question and tags it (`difficulty_auto` records where a level came from).
   "Tag difficulties with AI" on the Questions tab tags a whole existing bank, and a CSV row with an
@@ -41,7 +48,7 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
 
 ## Adding questions
 
-"Add questions" opens with four choices: upload a PDF, capture a photo, import a CSV, or type one question.
+"Add questions" opens with five choices: upload a PDF, capture a photo, import a CSV, type one question (including matrix match), or type a paragraph with its questions.
 
 - **PDF.** Typed or scanned, up to 40 MB and 400 pages. The server cuts it into groups of 3 pages and sends
   each group to Gemini, which copies out every complete question with its formulas as LaTeX, and suggests a
@@ -49,6 +56,9 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
   PDF and a scan are handled the same way.
 - **Photo.** On a phone the first button opens the camera. Pictures are shrunk to 1800 px in the browser
   before upload. One photo per page works best: flat, well lit, edges in view.
+- **Matrix and paragraphs from PDFs and photos.** Gemini is told to copy matrix questions with both columns and
+  to repeat a shared paragraph on each of its questions. Paragraph questions appear on the review screen as one
+  block that is saved all together or not at all. Check the columns and the answer pairs there.
 - **Review.** Everything lands on a review screen first, with the source pages beside it. The teacher fixes
   anything, fills in missing answers, and saves the ones they trust. Nothing enters the bank without that.
   A question is not pre-selected when the pages showed no answer, when no topic matched, or when it is
@@ -61,13 +71,24 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
 
 Limits to know about:
 
-- **Figures are not stored yet.** A question that depends on a diagram is flagged "Has a figure". Check that
-  the text still makes sense, or skip it. Figure support is the next piece of work.
+- **Figures are attached by hand.** Gemini only flags a question that needs a diagram ("Needs a figure"); it
+  does not find or cut out the diagram. See Figures below.
 - **Always check formulas and options.** Gemini can misread a scan; the review step exists for that.
 - **Free tier.** Gemini's free tier has per-minute and per-day limits, and Google may use free-tier content to
   improve its products (check the current terms). When the per-minute limit is hit, the screen waits 30
   seconds and retries up to 4 times. Switching to a paid key later needs no code change.
 - A request to Gemini can take up to two minutes. If you put a reverse proxy in front, raise its timeout.
+
+## Figures
+
+A question can carry one picture: a diagram, graph or circuit. In the question form and on each review card there
+is a Figure box with "Take a photo" (opens the camera on a phone) and "Choose an image". Nothing is read from
+the picture. It is shrunk in the browser, then compressed again on the server to a JPEG of at most 1200 px on
+a white background (transparent PNGs do not turn black) and stored in `data/figures/<workspace>/`. Thin
+lines come out very slightly softer than in a PNG. The picture shows on the question card, the draft paper and
+the printed paper, and travels with the question into backups. A question Gemini flagged as needing a figure is
+not pre-selected on the review screen until a picture is attached. A teacher can open only their own
+workspace's figures; an admin can open figures that are on finalized papers.
 
 ## Where the questions live, and backups
 
@@ -77,9 +98,9 @@ the same time. Use it for backups and for loading past-year papers instead.
 
 - `python3 tools/import_questions.py --list` shows workspace ids. `--workspace 3 --file pyq.csv --source pyq
   --ref "JEE Main 2019 to 2024"` loads a CSV (the same columns as the web import) into one workspace.
-- `python3 tools/backup_export.py --out backups` writes `questions.json` and one CSV per workspace. Commit
-  that folder to a **private** repository on a schedule (a cron job or Task Scheduler entry running the
-  export, then `git add`, `git commit`, `git push`). The CSVs can be re-imported to restore a bank.
+- `python3 tools/backup_export.py --out backups` writes `questions.json` (single, matrix and paragraph questions) and one CSV per workspace (single and matrix questions; paragraphs live in the JSON). `python3 tools/import_questions.py --workspace 3 --file backups/questions.json` restores a whole workspace including paragraphs. Commit
+  that folder (it includes a `figures/` folder) to a **private** repository on a schedule (a cron job or Task Scheduler entry running the
+  export, then `git add`, `git commit`, `git push`). CSV columns for matrix questions: `left` and `right`, items separated by `|`.
 - Do not commit the database file or `data/uploads`: they hold password hashes and your unreviewed
   uploads. `.gitignore` covers both. If `data/paper_desk.db` is already in your repository, remove it
   with `git rm --cached data/paper_desk.db` and change the admin password.
@@ -122,6 +143,7 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     engine.py       generation, no-repeat cycles, replace and finalize rules
     ai.py           Gemini calls: difficulty tagging and reading PDF pages and photos
     imports.py      uploads: PDF splitting, staging, review and save
+    figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
     static/         the screens (index.html, app.js, print.html, print.js, style.css)
@@ -130,6 +152,5 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
 
 ## Next
 
-- Figures: crop diagrams from the pages, store them as image files and show them on papers.
 - Word (.docx) uploads, and a switch of AI provider (Claude Haiku or another model) if the free tier is too tight.
 - Paper history and usage stats, and an optional merge of subject sections into one full paper.

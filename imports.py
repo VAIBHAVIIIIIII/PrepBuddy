@@ -8,6 +8,7 @@ A PDF is cut into chunks of a few pages so each Gemini call stays small, quick a
 Each photo is one chunk. PDF splitting needs the pypdf package (pip install pypdf).
 """
 import glob
+import hashlib
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import time
 import ai
 import db
 import engine
+import figures
 
 PAGES_PER_CHUNK = 3
 MAX_PDF_PAGES = 400
@@ -134,8 +136,13 @@ def _label(batch, chunk):
     return f"page {first}" if first == last else f"pages {first} to {last}"
 
 
-def _clean_answer(answer, qtype):
+def _clean_answer(answer, qtype, n_left=0, n_right=0):
     answer = (answer or "").strip()
+    if qtype == "matrix":
+        try:
+            return engine.parse_matrix_answer(answer, n_left, n_right) if answer else ""
+        except engine.EngineError:
+            return ""
     if qtype == "numerical":
         try:
             float(answer)
@@ -174,15 +181,25 @@ def extract_chunk(conn, batch_id, index):
         seen.add(engine.text_key(json.loads(r[0])["text"]))
     for row in rows:
         has_options = any(row["options"])
-        qtype = engine.QTYPE_ALIASES.get(row["qtype"]) or ("mcq_single" if has_options else "numerical")
-        level = engine.DIFFICULTY_ALIASES.get(row["difficulty"])
+        left, right = row.get("left") or [], row.get("right") or []
+        passage, passage_key = row.get("passage") or "", row.get("passage_key") or ""
+        qtype = engine.QTYPE_ALIASES.get(row["qtype"]) or ("matrix" if left and right else
+                                                          "mcq_single" if has_options else "numerical")
+        group = ""
+        if passage:  # keys repeat between chunks ("P1"), so they are scoped to the chunk
+            group = f"{index}:{passage_key or hashlib.sha1(passage.encode()).hexdigest()[:6]}"
+        level = engine.DIFFICULTY_ALIASES.get(row.get("difficulty", ""))
         key = engine.text_key(row["text"])
         item = {
-            "text": row["text"], "qtype": qtype, "options": row["options"] if qtype != "numerical" else ["", "", "", ""],
-            "answer": _clean_answer(row["answer"], qtype), "solution": row["solution"],
-            "topic_id": (topics.get(row["topic"].lower()) or (None,))[0],
+            "text": row["text"], "qtype": qtype,
+            "options": row["options"] if qtype in ("mcq_single", "mcq_multi") else ["", "", "", ""],
+            "left": left if qtype == "matrix" else [], "right": right if qtype == "matrix" else [],
+            "passage_key": group, "passage": passage,
+            "answer": _clean_answer(row.get("answer", ""), qtype, len(left), len(right)), "solution": row.get("solution", ""),
+            "topic_id": (topics.get((row.get("topic") or "").lower()) or (None,))[0],
             "difficulty": level or 2, "difficulty_ai": bool(level),
-            "has_figure": row["has_figure"], "figure_note": row["figure_note"], "duplicate": key in seen,
+            "has_figure": row.get("has_figure", False), "figure_note": row.get("figure_note", ""), "duplicate": key in seen and not group,
+            "figure_id": None,
         }
         seen.add(key)
         conn.execute("INSERT INTO staged_questions (batch_id, chunk, data) VALUES (?, ?, ?)",
@@ -206,36 +223,75 @@ def batch_detail(conn, batch_id):
             "saved": counts.get("saved", 0), "skipped": counts.get("skipped", 0)}
 
 
-def save_items(conn, batch_id, items):
-    """Put the reviewed questions in the bank. Each item is {id, topic_id, qtype, difficulty, difficulty_ai,
-    text, options, answer, solution}. Returns one result per item; failures are listed, not raised."""
+def _question_data(it):
+    options = list(it.get("options") or []) + [""] * 4
+    return {"topic_id": it.get("topic_id"), "qtype": it.get("qtype"), "difficulty": it.get("difficulty"),
+            "text": it.get("text"), "answer": it.get("answer"), "solution": it.get("solution"),
+            "opt_a": options[0], "opt_b": options[1], "opt_c": options[2], "opt_d": options[3],
+            "left": it.get("left"), "right": it.get("right"), "figure_id": it.get("figure_id"),
+            "difficulty_ai": it.get("difficulty_ai")}
+
+
+def _pending(conn, batch_id, sid):
+    return conn.execute("SELECT id FROM staged_questions WHERE id = ? AND batch_id = ? AND status = 'pending'",
+                        (sid, batch_id)).fetchone()
+
+
+def save_items(conn, batch_id, items, groups=None):
+    """Put the reviewed questions in the bank. items are single questions {id, topic_id, qtype, difficulty,
+    difficulty_ai, text, options, left, right, answer, solution, figure_id}. groups are paragraphs
+    {topic_id, text, figure_id, items: [...]} saved all together or not at all. Returns one result per
+    question; failures are listed, not raised."""
     batch = get_batch(conn, batch_id)
     ws = engine.workspace_row(conn, batch["workspace_id"])
+    source, source_ref = batch["source"], batch["source_ref"] or batch["name"]
     results = []
     for it in items:
         try:
             sid = int(it.get("id"))
         except (TypeError, ValueError):
             continue
-        row = conn.execute("SELECT id FROM staged_questions WHERE id = ? AND batch_id = ? AND status = 'pending'",
-                           (sid, batch_id)).fetchone()
-        if not row:
+        if not _pending(conn, batch_id, sid):
             results.append({"id": sid, "ok": False, "error": "This question was already handled."})
             continue
-        options = list(it.get("options") or []) + [""] * 4
-        data = {"topic_id": it.get("topic_id"), "qtype": it.get("qtype"), "difficulty": it.get("difficulty"),
-                "text": it.get("text"), "answer": it.get("answer"), "solution": it.get("solution"),
-                "opt_a": options[0], "opt_b": options[1], "opt_c": options[2], "opt_d": options[3]}
         try:
-            q = engine.clean_question(conn, ws, data)  # difficulty must be a real level here
+            q = engine.clean_question(conn, ws, _question_data(it))  # difficulty must be a real level here
             q["difficulty_auto"] = 1 if it.get("difficulty_ai") else 0
-            q["source"], q["source_ref"] = batch["source"], batch["source_ref"] or batch["name"]
+            q["source"], q["source_ref"] = source, source_ref
             engine._insert_question(conn, batch["workspace_id"], q)
             conn.execute("UPDATE staged_questions SET status = 'saved' WHERE id = ?", (sid,))
             results.append({"id": sid, "ok": True})
         except engine.EngineError as exc:
             results.append({"id": sid, "ok": False, "error": str(exc)})
+    for g in groups or []:
+        members = [it for it in (g.get("items") or []) if str(it.get("id", "")).lstrip("-").isdigit()]
+        sids = [int(it["id"]) for it in members]
+        if not sids or not all(_pending(conn, batch_id, s) for s in sids):
+            results += [{"id": s, "ok": False, "error": "This paragraph was already handled."} for s in sids]
+            continue
+        try:
+            engine.create_passage(conn, batch["workspace_id"], {
+                "topic_id": g.get("topic_id"), "text": g.get("text"), "figure_id": g.get("figure_id"),
+                "questions": [_question_data(it) for it in members], "source": source, "source_ref": source_ref})
+            for s in sids:
+                conn.execute("UPDATE staged_questions SET status = 'saved' WHERE id = ?", (s,))
+            results += [{"id": s, "ok": True} for s in sids]
+        except engine.EngineError as exc:
+            results += [{"id": s, "ok": False, "error": str(exc)} for s in sids]
     return results
+
+
+def set_figure(conn, batch_id, staged_id, figure_id):
+    """Remember the figure a teacher attached to a waiting question, so it survives leaving the review screen."""
+    batch = get_batch(conn, batch_id)
+    row = conn.execute("SELECT id, data FROM staged_questions WHERE id = ? AND batch_id = ? AND status = 'pending'",
+                       (staged_id, batch_id)).fetchone()
+    if not row:
+        raise engine.EngineError("This question was already handled.")
+    item = json.loads(row["data"])
+    item["figure_id"] = figures.check_owned(conn, figure_id, batch["workspace_id"])
+    conn.execute("UPDATE staged_questions SET data = ? WHERE id = ?", (json.dumps(item), staged_id))
+    return {"figure_id": item["figure_id"]}
 
 
 def skip_items(conn, batch_id, ids):

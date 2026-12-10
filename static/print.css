@@ -29,3 +29,15 @@ header.paper-head h1 { font-size: 17pt; margin: 0 0 4px; }
   .page { margin: 0; padding: 0; box-shadow: none; max-width: none; }
   @page { size: A4; margin: 14mm; }
 }
+
+.fig { display: block; max-width: 62%; max-height: 62mm; margin: 6px 0 4px; }
+
+/* matrix match and paragraphs */
+table.matrix { border-collapse: collapse; margin: 5px 0 3px; }
+table.matrix th, table.matrix td { border: 1px solid #888; padding: 2px 10px; text-align: left; vertical-align: top; font-weight: 400; }
+table.matrix th { font-weight: 700; }
+.opt-key { font-weight: 700; margin-right: 4px; }
+.passage { border-left: 3px solid #666; padding: 4px 10px; margin: 0 0 8px; break-after: avoid; }
+.passage-label { font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.passage-text { white-space: pre-wrap; }
+.pgroup { margin: 0 0 11px; }

@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 
@@ -50,19 +51,35 @@ CREATE TABLE IF NOT EXISTS templates (
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     spec TEXT NOT NULL
 );
+-- A paragraph (comprehension) shared by several questions. It is picked, used and replaced as one unit.
+CREATE TABLE IF NOT EXISTS passages (
+    id INTEGER PRIMARY KEY,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    topic_id INTEGER NOT NULL REFERENCES topics(id),
+    text TEXT NOT NULL,
+    figure_id INTEGER REFERENCES figures(id) ON DELETE SET NULL,
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
+);
 -- status: fresh = can be picked, used = appeared in a finalized paper this cycle,
 --         set_aside = teacher asked to replace it (see engine.py for the return rule)
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     topic_id INTEGER NOT NULL REFERENCES topics(id),
-    qtype TEXT NOT NULL CHECK (qtype IN ('mcq_single', 'mcq_multi', 'numerical')),
+    -- mcq_single, mcq_multi, numerical, matrix (checked in engine.py so new types need no table rebuild)
+    qtype TEXT NOT NULL,
     difficulty INTEGER NOT NULL CHECK (difficulty BETWEEN 1 AND 3),
     -- 1 = the stored difficulty was tagged by Gemini, 0 = chosen by the teacher
     difficulty_auto INTEGER NOT NULL DEFAULT 0,
     -- where the question came from: 'new' = written by the teacher, 'pyq' = a past-year paper
     source TEXT NOT NULL DEFAULT 'new',
     source_ref TEXT NOT NULL DEFAULT '',
+    figure_id INTEGER REFERENCES figures(id) ON DELETE SET NULL,
+    -- matrix questions: {"left": [...], "right": [...]} (Column I and Column II items)
+    extra TEXT NOT NULL DEFAULT '',
+    -- sub-questions of a paragraph point at it; passage_pos is their order
+    passage_id INTEGER REFERENCES passages(id),
+    passage_pos INTEGER NOT NULL DEFAULT 0,
     text TEXT NOT NULL,
     text_key TEXT NOT NULL,
     opt_a TEXT NOT NULL DEFAULT '',
@@ -100,6 +117,15 @@ CREATE TABLE IF NOT EXISTS paper_items (
     question_id INTEGER NOT NULL REFERENCES questions(id),
     topic_id INTEGER NOT NULL,
     part TEXT NOT NULL DEFAULT 'cur' CHECK (part IN ('cur', 'next'))
+);
+-- A diagram stored as an image file (data/figures/<workspace>/<id>.png). One question can carry one figure.
+CREATE TABLE IF NOT EXISTS figures (
+    id INTEGER PRIMARY KEY,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    ext TEXT NOT NULL,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
 );
 -- An upload (PDF or photos) being read and reviewed. Nothing reaches the bank until the teacher saves it.
 CREATE TABLE IF NOT EXISTS import_batches (
@@ -153,6 +179,21 @@ DEFAULT_TEMPLATES = {
              "partial": False, "instructions": "The answer is a non-negative integer or a decimal number."},
         ],
     },
+    "JEE Advanced with paragraphs and matching": {
+        "difficulty_mix": {"1": 0.2, "2": 0.4, "3": 0.4},
+        "sections": [
+            {"name": "Section 1", "qtype": "mcq_single", "count": 3, "marks": 3, "negative": 1,
+             "partial": False, "instructions": "Only one option is correct."},
+            {"name": "Section 2", "qtype": "mcq_multi", "count": 3, "marks": 4, "negative": 2,
+             "partial": True, "instructions": "One or more options are correct."},
+            {"name": "Section 3", "qtype": "comprehension", "count": 2, "marks": 3, "negative": 1,
+             "partial": False, "instructions": "Each paragraph is followed by questions. Only one option is correct."},
+            {"name": "Section 4", "qtype": "matrix", "count": 2, "marks": 3, "negative": 0,
+             "partial": False, "instructions": "Match the entries of Column I with Column II. Each Column I entry may match one or more entries of Column II."},
+            {"name": "Section 5", "qtype": "numerical", "count": 3, "marks": 4, "negative": 0,
+             "partial": False, "instructions": "The answer is a number."},
+        ],
+    },
     "Chapter test (custom example)": {
         "difficulty_mix": {"1": 0.4, "2": 0.4, "3": 0.2},
         "sections": [
@@ -198,8 +239,30 @@ def create_user(conn, username, name, password, role):
     return cur.lastrowid
 
 
+def _drop_qtype_check(conn):
+    """Databases from earlier versions limited questions.qtype to three values. Rebuild the table without
+    that limit so matrix questions can be stored (SQLite cannot change a CHECK in place)."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'questions'").fetchone()
+    if not row or "CHECK (qtype IN" not in row["sql"]:
+        return
+    ddl = re.sub(r"CHECK \(qtype IN \([^)]*\)\)", "", row["sql"])
+    ddl = re.sub(r'CREATE TABLE\s+"?questions"?', "CREATE TABLE questions_rebuild", ddl, count=1)
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute(ddl)
+        conn.execute("INSERT INTO questions_rebuild SELECT * FROM questions")
+        conn.execute("DROP TABLE questions")
+        conn.execute("ALTER TABLE questions_rebuild RENAME TO questions")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_q_pool ON questions (workspace_id, topic_id, qtype, status)")
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def migrate(conn):
-    """Add columns that databases created by an earlier version are missing."""
+    """Bring a database created by an earlier version up to date."""
+    _drop_qtype_check(conn)
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
     if "difficulty_auto" not in columns:
         conn.execute("ALTER TABLE questions ADD COLUMN difficulty_auto INTEGER NOT NULL DEFAULT 0")
@@ -207,6 +270,15 @@ def migrate(conn):
         conn.execute("ALTER TABLE questions ADD COLUMN source TEXT NOT NULL DEFAULT 'new'")
     if "source_ref" not in columns:
         conn.execute("ALTER TABLE questions ADD COLUMN source_ref TEXT NOT NULL DEFAULT ''")
+    if "figure_id" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN figure_id INTEGER REFERENCES figures(id) ON DELETE SET NULL")
+    if "extra" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN extra TEXT NOT NULL DEFAULT ''")
+    if "passage_id" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN passage_id INTEGER REFERENCES passages(id)")
+    if "passage_pos" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN passage_pos INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_q_passage ON questions (passage_id)")
 
 
 def init_db(conn):

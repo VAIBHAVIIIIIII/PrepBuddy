@@ -16,17 +16,23 @@ except the ones in the paper being finalized.
 import csv
 import io
 import json
+import os
 import random
 import re
 import time
 
 import ai
+import figures
 
-QTYPES = ("mcq_single", "mcq_multi", "numerical")
+QTYPES = ("mcq_single", "mcq_multi", "numerical", "matrix")
+PASSAGE_QTYPES = ("mcq_single", "mcq_multi", "numerical")  # what a question inside a paragraph can be
+SECTION_TYPES = QTYPES + ("comprehension",)  # a comprehension section is made of whole paragraphs
+LEFT_LABELS, RIGHT_LABELS = "ABCDEF", "PQRSTU"
 QTYPE_ALIASES = {
     "mcq_single": "mcq_single", "single": "mcq_single", "mcq": "mcq_single", "scq": "mcq_single",
     "mcq_multi": "mcq_multi", "multi": "mcq_multi", "multiple": "mcq_multi", "mcq_multiple": "mcq_multi",
     "numerical": "numerical", "integer": "numerical", "numeric": "numerical", "nat": "numerical",
+    "matrix": "matrix", "match": "matrix", "matching": "matrix", "matrix_match": "matrix",
 }
 DIFFICULTY_ALIASES = {"1": 1, "easy": 1, "e": 1, "2": 2, "medium": 2, "m": 2, "3": 3, "hard": 3, "h": 3}
 AUTO_DIFFICULTY = ("", "auto", "ai", "gemini")
@@ -58,7 +64,50 @@ def workspace_row(conn, ws_id):
     return row
 
 
-def clean_question(conn, ws, data, allow_auto=False):
+def _items(value):
+    """Column items from a list or from text with one item per line."""
+    if isinstance(value, str):
+        value = value.splitlines()
+    return [str(v).strip() for v in (value or []) if str(v).strip()]
+
+
+def parse_matrix_answer(answer, n_left, n_right):
+    """Normalise a matrix answer such as 'A-P,Q; B-R; C-S; D-T'. Every Column I row needs at least one match."""
+    left_labels, right_labels = LEFT_LABELS[:n_left], RIGHT_LABELS[:n_right]
+    rows = {}
+    for part in re.split(r"[;\n]+", str(answer or "")):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.match(r"^\(?([A-Za-z])\)?\s*(?:[-:=>\u2192]+|\s)\s*(.+)$", part)
+        if not m:
+            raise EngineError(f"Could not read '{part}'. Write each row like A-P,Q.")
+        left = m.group(1).upper()
+        if left not in left_labels:
+            raise EngineError(f"Row {left} is not in Column I (rows are {', '.join(left_labels)}).")
+        rights = sorted(set(re.findall(r"[A-Za-z]", m.group(2).upper())))
+        bad = [c for c in rights if c not in right_labels]
+        if bad or not rights:
+            raise EngineError(f"Row {left} must match items from Column II ({', '.join(right_labels)}).")
+        if left in rows:
+            raise EngineError(f"Row {left} appears twice in the answer.")
+        rows[left] = rights
+    missing = [l for l in left_labels if l not in rows]
+    if missing:
+        raise EngineError("Give the matches for every row of Column I. Missing: " + ", ".join(missing) + ".")
+    return ";".join(f"{l}-{','.join(rows[l])}" for l in left_labels)
+
+
+def matrix_parts(extra):
+    """(left, right) item lists from a stored matrix question, or two empty lists."""
+    try:
+        data = json.loads(extra) if extra else {}
+    except ValueError:
+        data = {}
+    return list(data.get("left") or []), list(data.get("right") or [])
+
+
+def clean_question(conn, ws, data, allow_auto=False, in_passage=False):
     """Validate and normalise question fields coming from a form or a CSV row.
     With allow_auto, an empty or 'auto' difficulty is left as None for Gemini to tag."""
     text = (data.get("text") or "").strip()
@@ -66,7 +115,9 @@ def clean_question(conn, ws, data, allow_auto=False):
         raise EngineError("The question text is empty.")
     qtype = QTYPE_ALIASES.get(str(data.get("qtype", "")).strip().lower())
     if not qtype:
-        raise EngineError("Question type must be mcq_single, mcq_multi or numerical.")
+        raise EngineError("Question type must be single correct, multiple correct, numerical or matrix.")
+    if in_passage and qtype not in PASSAGE_QTYPES:
+        raise EngineError("A question inside a paragraph can be single correct, multiple correct or numerical.")
     raw_difficulty = str(data.get("difficulty", "")).strip().lower()
     auto = allow_auto and raw_difficulty in AUTO_DIFFICULTY
     difficulty = None if auto else DIFFICULTY_ALIASES.get(raw_difficulty)
@@ -84,7 +135,8 @@ def clean_question(conn, ws, data, allow_auto=False):
         raise EngineError(f"Choose a topic from {ws['subject_name']}.")
     topic_name = conn.execute("SELECT name FROM topics WHERE id = ?", (topic,)).fetchone()["name"]
     out = {"topic_id": int(topic), "topic_name": topic_name, "qtype": qtype, "difficulty": difficulty,
-           "difficulty_auto": 1 if auto else 0, "text": text,
+           "difficulty_auto": 1 if auto else 0, "text": text, "text_key": text_key(text), "extra": "",
+           "figure_id": figures.check_owned(conn, data.get("figure_id"), ws["id"]),
            "solution": (data.get("solution") or "").strip(), "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": ""}
     answer = str(data.get("answer") or "").strip()
     if qtype in ("mcq_single", "mcq_multi"):
@@ -99,6 +151,13 @@ def clean_question(conn, ws, data, allow_auto=False):
         if qtype == "mcq_single" and len(letters) != 1:
             raise EngineError("A single-correct question needs exactly one correct option.")
         out["answer"] = ",".join(letters)
+    elif qtype == "matrix":
+        left, right = _items(data.get("left")), _items(data.get("right"))
+        if not 2 <= len(left) <= len(LEFT_LABELS) or not 2 <= len(right) <= len(RIGHT_LABELS):
+            raise EngineError("A matrix question needs 2 to 6 items in Column I and 2 to 6 in Column II.")
+        out["answer"] = parse_matrix_answer(answer, len(left), len(right))
+        out["extra"] = json.dumps({"left": left, "right": right}, ensure_ascii=False)
+        out["text_key"] = text_key(text + "||" + "|".join(left) + "||" + "|".join(right))  # same stem, different columns
     else:
         try:
             float(answer)
@@ -124,11 +183,13 @@ def _insert_question(conn, ws_id, q):
     try:
         cur = conn.execute(
             """INSERT INTO questions (workspace_id, topic_id, qtype, difficulty, difficulty_auto, text, text_key,
-               opt_a, opt_b, opt_c, opt_d, answer, solution, source, source_ref)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], text_key(q["text"]),
+               opt_a, opt_b, opt_c, opt_d, answer, solution, source, source_ref, figure_id,
+               extra, passage_id, passage_pos)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], q["text_key"],
              q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"],
-             "pyq" if q.get("source") == "pyq" else "new", str(q.get("source_ref") or "")[:200]))
+             "pyq" if q.get("source") == "pyq" else "new", str(q.get("source_ref") or "")[:200], q.get("figure_id"),
+             q["extra"], q.get("passage_id"), q.get("passage_pos", 0)))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("This question is already in the bank.")
@@ -147,18 +208,24 @@ def add_question(conn, ws_id, data):
 
 def update_question(conn, ws_id, qid, data):
     ws = workspace_row(conn, ws_id)
-    if not conn.execute("SELECT 1 FROM questions WHERE id = ? AND workspace_id = ?", (qid, ws_id)).fetchone():
+    row = conn.execute("SELECT passage_id FROM questions WHERE id = ? AND workspace_id = ?", (qid, ws_id)).fetchone()
+    if not row:
         raise EngineError("Question not found.")
-    q = clean_question(conn, ws, data, allow_auto=True)
+    in_passage = row["passage_id"] is not None
+    if in_passage:  # a paragraph question keeps its paragraph's topic
+        data = dict(data, topic_id=conn.execute("SELECT topic_id FROM passages WHERE id = ?", (row["passage_id"],)).fetchone()[0])
+    q = clean_question(conn, ws, data, allow_auto=not in_passage, in_passage=in_passage)
     if q["difficulty"] is None:
         q["difficulty"] = ai_tag(ws, [q])[0]
         q["difficulty_auto"] = 1
+    if in_passage:
+        q["text_key"] = _passage_key(conn, row["passage_id"], q["text_key"])
     try:
         conn.execute(
             """UPDATE questions SET topic_id=?, qtype=?, difficulty=?, difficulty_auto=?, text=?, text_key=?,
-               opt_a=?, opt_b=?, opt_c=?, opt_d=?, answer=?, solution=? WHERE id=?""",
-            (q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], text_key(q["text"]),
-             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"], qid))
+               opt_a=?, opt_b=?, opt_c=?, opt_d=?, answer=?, solution=?, figure_id=?, extra=? WHERE id=?""",
+            (q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], q["text_key"],
+             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["figure_id"], q["extra"], qid))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("Another question in the bank has the same text.")
@@ -194,17 +261,115 @@ def tag_bank_difficulties(conn, ws_id, limit=20):
 
 
 def delete_question(conn, ws_id, qid):
-    if not conn.execute("SELECT 1 FROM questions WHERE id = ? AND workspace_id = ?", (qid, ws_id)).fetchone():
+    row = conn.execute("SELECT passage_id FROM questions WHERE id = ? AND workspace_id = ?", (qid, ws_id)).fetchone()
+    if not row:
         raise EngineError("Question not found.")
     if conn.execute("SELECT 1 FROM paper_items WHERE question_id = ?", (qid,)).fetchone():
         raise EngineError("This question appears in a paper, so it cannot be deleted. Edit it instead.")
     conn.execute("DELETE FROM questions WHERE id = ?", (qid,))
+    if row["passage_id"] and not conn.execute("SELECT 1 FROM questions WHERE passage_id = ?", (row["passage_id"],)).fetchone():
+        conn.execute("DELETE FROM passages WHERE id = ?", (row["passage_id"],))  # an empty paragraph is useless
 
 
-def import_csv(conn, ws_id, csv_text, source="new", source_ref=""):
+# ----------------------------------------------------------------------------------------------
+# Paragraphs (comprehension): one passage, several questions, used and replaced together
+# ----------------------------------------------------------------------------------------------
+
+def _passage_key(conn, passage_id, base_key):
+    """Questions of different paragraphs may share a stem ("Find x"), so the paragraph is part of the key."""
+    text = conn.execute("SELECT text FROM passages WHERE id = ?", (passage_id,)).fetchone()[0]
+    return text_key(text)[:160] + "||" + base_key
+
+
+def _base_key(stored_key):
+    return stored_key.split("||", 1)[1] if "||" in stored_key else stored_key
+
+
+def _check_topic(conn, ws, topic_id):
+    row = conn.execute("SELECT id FROM topics WHERE id = ? AND subject_id = ?", (topic_id, ws["subject_id"])).fetchone()
+    if not row:
+        raise EngineError(f"Choose a topic from {ws['subject_name']}.")
+    return int(topic_id)
+
+
+def create_passage(conn, ws_id, data):
+    """data: {topic_id, text, figure_id, source, source_ref, questions: [question dicts]}. All or nothing."""
+    ws = workspace_row(conn, ws_id)
+    text = (data.get("text") or "").strip()
+    if not text:
+        raise EngineError("The paragraph text is empty.")
+    subs = data.get("questions")
+    if not isinstance(subs, list) or not 1 <= len(subs) <= 6:
+        raise EngineError("A paragraph needs between 1 and 6 questions.")
+    topic_id = _check_topic(conn, ws, data.get("topic_id"))
+    figure_id = figures.check_owned(conn, data.get("figure_id"), ws["id"])
+    conn.execute("SAVEPOINT passage_save")
+    try:
+        pid = conn.execute("INSERT INTO passages (workspace_id, topic_id, text, figure_id) VALUES (?, ?, ?, ?)",
+                           (ws_id, topic_id, text, figure_id)).lastrowid
+        for pos, sub in enumerate(subs, start=1):
+            try:
+                q = clean_question(conn, ws, dict(sub, topic_id=topic_id), in_passage=True)
+                q["difficulty_auto"] = 1 if sub.get("difficulty_ai") else 0  # a level Gemini suggested and the teacher kept
+                q["passage_id"], q["passage_pos"] = pid, pos
+                q["text_key"] = text_key(text)[:160] + "||" + q["text_key"]
+                q["source"], q["source_ref"] = data.get("source"), data.get("source_ref")
+                _insert_question(conn, ws_id, q)
+            except EngineError as exc:
+                raise EngineError(f"Question {pos} of the paragraph: {exc}")
+        conn.execute("RELEASE passage_save")
+    except BaseException:
+        conn.execute("ROLLBACK TO passage_save")
+        conn.execute("RELEASE passage_save")
+        raise
+    return pid
+
+
+def update_passage(conn, ws_id, pid, data):
+    """Change a paragraph's text, topic or figure. Its questions are edited one by one as usual."""
+    ws = workspace_row(conn, ws_id)
+    if not conn.execute("SELECT 1 FROM passages WHERE id = ? AND workspace_id = ?", (pid, ws_id)).fetchone():
+        raise EngineError("Paragraph not found.")
+    text = (data.get("text") or "").strip()
+    if not text:
+        raise EngineError("The paragraph text is empty.")
+    topic_id = _check_topic(conn, ws, data.get("topic_id"))
+    figure_id = figures.check_owned(conn, data.get("figure_id"), ws["id"])
+    conn.execute("UPDATE passages SET text = ?, topic_id = ?, figure_id = ? WHERE id = ?", (text, topic_id, figure_id, pid))
+    for q in conn.execute("SELECT id, text_key FROM questions WHERE passage_id = ?", (pid,)).fetchall():
+        conn.execute("UPDATE questions SET topic_id = ?, text_key = ? WHERE id = ?",
+                     (topic_id, text_key(text)[:160] + "||" + _base_key(q["text_key"]), q["id"]))
+
+
+def delete_passage(conn, ws_id, pid):
+    if not conn.execute("SELECT 1 FROM passages WHERE id = ? AND workspace_id = ?", (pid, ws_id)).fetchone():
+        raise EngineError("Paragraph not found.")
+    if conn.execute("SELECT 1 FROM paper_items i JOIN questions q ON q.id = i.question_id WHERE q.passage_id = ?",
+                    (pid,)).fetchone():
+        raise EngineError("This paragraph appears in a paper, so it cannot be deleted.")
+    conn.execute("DELETE FROM questions WHERE passage_id = ?", (pid,))
+    conn.execute("DELETE FROM passages WHERE id = ?", (pid,))
+
+
+def passage_units(conn, ws_id, topic_id):
+    """[(passage_id, difficulty 1..3, status)] for one topic. A paragraph's status is the status shared by all of
+    its questions; if they disagree (one was edited or set aside alone) it is reported as set_aside, i.e. blocked."""
+    out = []
+    for r in conn.execute(
+            """SELECT p.id, MIN(q.status) AS lo, MAX(q.status) AS hi, AVG(q.difficulty) AS d
+               FROM passages p JOIN questions q ON q.passage_id = p.id
+               WHERE p.workspace_id = ? AND p.topic_id = ? GROUP BY p.id""", (ws_id, topic_id)):
+        out.append((r["id"], max(1, min(3, int(round(r["d"])))), r["lo"] if r["lo"] == r["hi"] else "set_aside"))
+    return out
+
+
+def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=None):
     """Bulk import. Columns: topic, type, difficulty, question, option_a..option_d, answer, solution.
     Optional columns source (new or pyq) and source_ref (for example "JEE Main 2023 Jan 25 shift 1")
-    override the defaults given here. Returns {added, errors:[{row, error}]}. Each row is independent."""
+    override the defaults given here. An optional figure column names an image file inside figures_dir (the
+    backup export writes these). Matrix questions use type matrix and the columns left and right, each a list
+    of items separated by | (the answer looks like A-P,Q;B-R). Paragraphs are added from the screen, not by CSV.
+    Returns {added, errors:[{row, error}]}. Each row is independent."""
     ws = workspace_row(conn, ws_id)
     reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     if not reader.fieldnames:
@@ -221,12 +386,20 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref=""):
         data = {"topic": get(row, "topic"), "qtype": get(row, "type"), "difficulty": get(row, "difficulty"),
                 "text": get(row, "question"), "answer": get(row, "answer"), "solution": get(row, "solution"),
                 "opt_a": get(row, "option_a"), "opt_b": get(row, "option_b"),
-                "opt_c": get(row, "option_c"), "opt_d": get(row, "option_d")}
+                "opt_c": get(row, "option_c"), "opt_d": get(row, "option_d"),
+                "left": [s for s in get(row, "left").split("|")], "right": [s for s in get(row, "right").split("|")]}
         try:
             q = clean_question(conn, ws, data, allow_auto=True)
             row_source = get(row, "source").lower()
             q["source"] = "pyq" if (row_source or source) == "pyq" else "new"
             q["source_ref"] = get(row, "source_ref") or source_ref
+            figure_name = get(row, "figure")
+            if figure_name and figures_dir:
+                try:
+                    with open(os.path.join(figures_dir, os.path.basename(figure_name)), "rb") as fh:
+                        q["figure_id"] = figures.store_figure(conn, ws_id, fh.read())
+                except OSError:
+                    raise EngineError(f"The figure file '{figure_name}' was not found.")
             pending.append((number, q))
         except EngineError as exc:
             errors.append({"row": number, "error": str(exc)})
@@ -251,23 +424,86 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref=""):
     return {"added": added, "errors": errors}
 
 
+def restore_workspace(conn, ws_id, entry, figures_dir=None):
+    """Load one workspace entry of backups/questions.json (single questions, matrix questions and paragraphs).
+    Everything comes back fresh: usage history is not part of a restore. Returns {added, paragraphs, skipped, errors}."""
+    ws = workspace_row(conn, ws_id)
+    topics = {r["name"].lower(): r["id"] for r in conn.execute("SELECT id, name FROM topics WHERE subject_id = ?", (ws["subject_id"],))}
+    result = {"added": 0, "paragraphs": 0, "skipped": 0, "errors": []}
+
+    def figure(name):
+        if not (name and figures_dir):
+            return None
+        try:
+            with open(os.path.join(figures_dir, os.path.basename(name)), "rb") as fh:
+                return figures.store_figure(conn, ws_id, fh.read())
+        except OSError:
+            return None
+
+    def as_data(q, topic_id=None):
+        options = list(q.get("options") or []) + [""] * 4
+        return {"topic": q.get("topic"), "topic_id": topic_id, "qtype": q.get("type"), "difficulty": q.get("difficulty"),
+                "text": q.get("question"), "answer": q.get("answer"), "solution": q.get("solution"),
+                "opt_a": options[0], "opt_b": options[1], "opt_c": options[2], "opt_d": options[3],
+                "left": q.get("left"), "right": q.get("right"), "difficulty_ai": q.get("difficulty_by_ai")}
+
+    for q in entry.get("questions", []):
+        try:
+            c = clean_question(conn, ws, as_data(q))
+            c["difficulty_auto"] = 1 if q.get("difficulty_by_ai") else 0
+            c["source"], c["source_ref"] = q.get("source"), q.get("source_ref")
+            c["figure_id"] = figure(q.get("figure"))
+            _insert_question(conn, ws_id, c)
+            result["added"] += 1
+        except EngineError as exc:
+            if "already" in str(exc):
+                result["skipped"] += 1
+            else:
+                result["errors"].append(str(exc))
+    for p in entry.get("paragraphs", []):
+        topic_id = topics.get((p.get("topic") or "").lower())
+        try:
+            create_passage(conn, ws_id, {"topic_id": topic_id, "text": p.get("text"), "figure_id": figure(p.get("figure")),
+                                         "questions": [as_data(q, topic_id) for q in p.get("questions", [])],
+                                         "source": (p.get("questions") or [{}])[0].get("source"),
+                                         "source_ref": (p.get("questions") or [{}])[0].get("source_ref")})
+            result["paragraphs"] += 1
+        except EngineError as exc:
+            if "already" in str(exc):
+                result["skipped"] += 1
+            else:
+                result["errors"].append(str(exc))
+    return result
+
+
 def bank_stats(conn, ws_id):
     """Per topic and question type: how many are fresh, used, set aside, and how many of each
     difficulty could still be picked (fresh + used)."""
     rows = conn.execute(
         """SELECT t.id AS topic_id, t.name AS topic, q.qtype, q.status, q.difficulty, COUNT(*) AS n
            FROM questions q JOIN topics t ON t.id = q.topic_id
-           WHERE q.workspace_id = ? GROUP BY t.id, q.qtype, q.status, q.difficulty ORDER BY t.name""",
+           WHERE q.workspace_id = ? AND q.passage_id IS NULL
+           GROUP BY t.id, q.qtype, q.status, q.difficulty ORDER BY t.name""",
         (ws_id,)).fetchall()
     topics = {}
     for r in rows:
         t = topics.setdefault(r["topic_id"], {"topic_id": r["topic_id"], "topic": r["topic"], "types": {}})
         ty = t["types"].setdefault(r["qtype"], {"fresh": 0, "used": 0, "set_aside": 0,
                                                  "levels": {"1": 0, "2": 0, "3": 0}})
-        ty[r["status"]] = r["n"]
+        ty[r["status"]] += r["n"]  # one row per difficulty, so counts add up
         if r["status"] in ("fresh", "used"):
             ty["levels"][str(r["difficulty"])] += r["n"]
-    return list(topics.values())
+    # paragraphs are counted as whole units under their own type
+    for t in conn.execute("SELECT DISTINCT p.topic_id, t.name FROM passages p JOIN topics t ON t.id = p.topic_id "
+                          "WHERE p.workspace_id = ?", (ws_id,)).fetchall():
+        entry = topics.setdefault(t["topic_id"], {"topic_id": t["topic_id"], "topic": t["name"], "types": {}})
+        ty = entry["types"].setdefault("comprehension", {"fresh": 0, "used": 0, "set_aside": 0,
+                                                         "levels": {"1": 0, "2": 0, "3": 0}})
+        for _, level, status in passage_units(conn, ws_id, t["topic_id"]):
+            ty[status] += 1
+            if status in ("fresh", "used"):
+                ty["levels"][str(level)] += 1
+    return sorted(topics.values(), key=lambda x: x["topic"].lower())
 
 
 # ----------------------------------------------------------------------------------------------
@@ -401,8 +637,11 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
     if sum(weights.values()) <= 0:
         weights = {t: 1.0 for t in topic_ids}
 
-    chosen, placed, notes = set(), [], []
+    chosen, chosen_units, placed, notes = set(), set(), [], []
     for si, sec in enumerate(spec["sections"]):
+        is_unit = sec["qtype"] == "comprehension"  # these sections are made of whole paragraphs
+        taken = chosen_units if is_unit else chosen
+        noun = "paragraphs" if is_unit else "questions"
         n = counts.get(str(si), counts.get(si, sec["count"]))
         n = int(n) if str(n).strip() != "" else sec["count"]
         if n < 0:
@@ -411,17 +650,20 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
             continue
         pools = {}
         for t in topic_ids:
-            rows = conn.execute(
-                "SELECT id, difficulty, status FROM questions WHERE workspace_id=? AND topic_id=? AND qtype=? "
-                "AND status IN ('fresh','used')", (ws_id, t, sec["qtype"])).fetchall()
-            fresh = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "fresh" and r["id"] not in chosen]
-            used = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "used" and r["id"] not in chosen]
+            if is_unit:
+                rows = [{"id": pid, "difficulty": d, "status": st} for pid, d, st in passage_units(conn, ws_id, t)]
+            else:
+                rows = conn.execute(
+                    "SELECT id, difficulty, status FROM questions WHERE workspace_id=? AND topic_id=? AND qtype=? "
+                    "AND passage_id IS NULL AND status IN ('fresh','used')", (ws_id, t, sec["qtype"])).fetchall()
+            fresh = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "fresh" and r["id"] not in taken]
+            used = [(r["id"], r["difficulty"]) for r in rows if r["status"] == "used" and r["id"] not in taken]
             pools[t] = (fresh, used)
         capacity = {t: len(f) + len(u) for t, (f, u) in pools.items()}
         alloc = allocate(n, topic_ids, capacity, rng, weights)
         got = sum(alloc.values())
         if got < n:
-            notes.append(f"{sec['name']}: only {got} of {n} questions were available for the selected topics.")
+            notes.append(f"{sec['name']}: only {got} of {n} {noun} were available for the selected topics.")
         want, exact = _section_want(levels, si, got, mix)
         target = dict(want)
         section_items, picked_levels = [], []
@@ -438,14 +680,14 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
                 want[lvl] -= 1
                 section_items.append((qid, t, "cur"))
                 picked_levels.append(lvl)
-                chosen.add(qid)
+                taken.add(qid)
             missing = k - len(part_cur)
             if missing:
                 for qid, lvl in pick_with_mix(used, missing, mix_weights(), rng):
                     want[lvl] -= 1
                     section_items.append((qid, t, "next"))
                     picked_levels.append(lvl)
-                    chosen.add(qid)
+                    taken.add(qid)
         if exact and sum(target.values()) == got:
             actual = {1: 0, 2: 0, 3: 0}
             for lvl in picked_levels:
@@ -455,6 +697,9 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
                 notes.append(f"{sec['name']}: some selected topics had no {' or '.join(short)} question left, "
                              "so nearby difficulties filled the paper.")
         rng.shuffle(section_items)
+        if is_unit:  # a paragraph brings all of its questions, in order
+            section_items = [(qid, t, part) for pid, t, part in section_items for (qid,) in conn.execute(
+                "SELECT id FROM questions WHERE passage_id = ? ORDER BY passage_pos, id", (pid,))]
         for pos, (qid, t, part) in enumerate(section_items):
             placed.append((si, pos, qid, t, part))
     if not placed:
@@ -483,6 +728,8 @@ def replace_item(conn, paper_id, item_id):
     if not item:
         raise EngineError("That question is not in this paper.")
     old = conn.execute("SELECT * FROM questions WHERE id = ?", (item["question_id"],)).fetchone()
+    if old["passage_id"]:
+        return _replace_passage(conn, paper, item, old)
     in_paper = [r["question_id"] for r in conn.execute("SELECT question_id FROM paper_items WHERE paper_id = ?", (paper_id,))]
     rejected = [r["old_qid"] for r in conn.execute("SELECT old_qid FROM paper_replacements WHERE paper_id = ?", (paper_id,))]
     banned = set(in_paper) | set(rejected) | {old["id"]}
@@ -494,7 +741,7 @@ def replace_item(conn, paper_id, item_id):
     for step, topic in enumerate(topics):
         rows = conn.execute(
             "SELECT id, difficulty, status FROM questions WHERE workspace_id=? AND topic_id=? AND qtype=? "
-            "AND status IN ('fresh','set_aside')", (paper["workspace_id"], topic, old["qtype"])).fetchall()
+            "AND passage_id IS NULL AND status IN ('fresh','set_aside')", (paper["workspace_id"], topic, old["qtype"])).fetchall()
         rows = [r for r in rows if r["id"] not in banned]
         for tier in ("fresh", "set_aside"):  # fresh questions first, earlier-replaced ones second
             pool = [(r["id"], r["difficulty"]) for r in rows if r["status"] == tier]
@@ -516,6 +763,55 @@ def replace_item(conn, paper_id, item_id):
     return {"new_question_id": new_row[0], "topic_changed": topic_changed}
 
 
+def _replace_passage(conn, paper, item, old):
+    """Swap a whole paragraph (with all its questions) for another one. Same rules as a single question:
+    fresh paragraphs first, then earlier-replaced ones, never used-up ones, never one rejected in this paper."""
+    paper_id, pid = paper["id"], old["passage_id"]
+    in_paper = {r[0] for r in conn.execute(
+        "SELECT DISTINCT q.passage_id FROM paper_items i JOIN questions q ON q.id = i.question_id "
+        "WHERE i.paper_id = ? AND q.passage_id IS NOT NULL", (paper_id,))}
+    rejected = {r[0] for r in conn.execute(
+        "SELECT DISTINCT q.passage_id FROM paper_replacements r JOIN questions q ON q.id = r.old_qid "
+        "WHERE r.paper_id = ? AND q.passage_id IS NOT NULL", (paper_id,))}
+    banned = in_paper | rejected | {pid}
+    n_done = conn.execute("SELECT COUNT(*) FROM paper_replacements WHERE paper_id = ?", (paper_id,)).fetchone()[0]
+    rng = random.Random(paper["seed"] * 1_000_003 + item["id"] * 101 + n_done)
+    old_level = max(1, min(3, int(round(conn.execute("SELECT AVG(difficulty) FROM questions WHERE passage_id = ?",
+                                                      (pid,)).fetchone()[0]))))
+    topics = [old["topic_id"]] + [t for t in json.loads(paper["topic_ids"]) if t != old["topic_id"]]
+    new_pid, new_topic, changed = None, old["topic_id"], False
+    for step, topic in enumerate(topics):
+        units = [u for u in passage_units(conn, paper["workspace_id"], topic) if u[0] not in banned]
+        for tier in ("fresh", "set_aside"):
+            pool = [(p, d) for p, d, st in units if st == tier]
+            if pool:
+                weights = {lvl: (1.0 if lvl == old_level else 0.0) for lvl in (1, 2, 3)}
+                new_pid, new_topic, changed = pick_with_mix(pool, 1, weights, rng)[0][0], topic, step > 0
+                break
+        if new_pid:
+            break
+    if not new_pid:
+        raise EngineError("No replacement paragraph is available: every other paragraph is used up or already in the paper.")
+    old_rows = conn.execute(
+        "SELECT i.id, i.question_id, i.pos FROM paper_items i JOIN questions q ON q.id = i.question_id "
+        "WHERE i.paper_id = ? AND i.section_idx = ? AND q.passage_id = ? ORDER BY i.pos, i.id",
+        (paper_id, item["section_idx"], pid)).fetchall()
+    new_ids = [r[0] for r in conn.execute("SELECT id FROM questions WHERE passage_id = ? ORDER BY passage_pos, id", (new_pid,))]
+    first_pos = old_rows[0]["pos"]
+    conn.execute("UPDATE questions SET status='set_aside', aside_count=0 WHERE passage_id = ?", (pid,))
+    conn.execute("DELETE FROM paper_items WHERE id IN (%s)" % ",".join("?" * len(old_rows)), [r["id"] for r in old_rows])
+    for qid in new_ids:
+        conn.execute("INSERT INTO paper_items (paper_id, section_idx, pos, question_id, topic_id, part) VALUES (?,?,?,?,?,'cur')",
+                     (paper_id, item["section_idx"], first_pos, qid, new_topic))
+    for pos, (row_id,) in enumerate(conn.execute(  # renumber the section so positions stay 0, 1, 2 ...
+            "SELECT id FROM paper_items WHERE paper_id = ? AND section_idx = ? ORDER BY pos, id",
+            (paper_id, item["section_idx"])).fetchall()):
+        conn.execute("UPDATE paper_items SET pos = ? WHERE id = ?", (pos, row_id))
+    conn.execute("INSERT INTO paper_replacements (paper_id, topic_id, old_qid, new_qid) VALUES (?,?,?,?)",
+                 (paper_id, old["topic_id"], old_rows[0]["question_id"], new_ids[0]))
+    return {"new_question_id": new_ids[0], "topic_changed": changed}
+
+
 # ----------------------------------------------------------------------------------------------
 # Finalize / discard
 # ----------------------------------------------------------------------------------------------
@@ -526,18 +822,22 @@ def finalize_paper(conn, paper_id):
         raise EngineError("Only a draft paper can be finalized.")
     ws_id = paper["workspace_id"]
     items = conn.execute(
-        "SELECT i.*, q.qtype FROM paper_items i JOIN questions q ON q.id = i.question_id WHERE i.paper_id = ?",
+        "SELECT i.*, q.qtype, q.passage_id FROM paper_items i JOIN questions q ON q.id = i.question_id WHERE i.paper_id = ?",
         (paper_id,)).fetchall()
     groups = {}
-    for it in items:
-        groups.setdefault((it["topic_id"], it["qtype"]), []).append(it)
+    for it in items:  # paragraph questions run their own cycle, apart from single questions of the same type
+        groups.setdefault((it["topic_id"], "paragraph" if it["passage_id"] else it["qtype"]), []).append(it)
     in_paper = set()
     for (topic, qtype), members in groups.items():
         if any(m["part"] == "next" for m in members):
             # the cycle for this topic and type ran out: everything becomes fresh again,
             # except the questions of this very paper
-            conn.execute("UPDATE questions SET status='fresh' WHERE workspace_id=? AND topic_id=? AND qtype=? "
-                         "AND status='used'", (ws_id, topic, qtype))
+            if qtype == "paragraph":
+                conn.execute("UPDATE questions SET status='fresh' WHERE workspace_id=? AND topic_id=? "
+                             "AND passage_id IS NOT NULL AND status='used'", (ws_id, topic))
+            else:
+                conn.execute("UPDATE questions SET status='fresh' WHERE workspace_id=? AND topic_id=? AND qtype=? "
+                             "AND passage_id IS NULL AND status='used'", (ws_id, topic, qtype))
         for m in members:
             conn.execute("UPDATE questions SET status='used', aside_count=0, times_used=times_used+1 WHERE id=?",
                          (m["question_id"],))
@@ -586,11 +886,22 @@ def paper_detail(conn, paper_id):
            FROM paper_items i JOIN questions q ON q.id = i.question_id JOIN topics t ON t.id = q.topic_id
            WHERE i.paper_id = ? ORDER BY i.section_idx, i.pos""", (paper_id,)).fetchall()
     sections = [dict(sec, items=[]) for sec in spec["sections"]]
+    passages = {}
     for r in rows:
+        if r["passage_id"] and r["passage_id"] not in passages:
+            p = conn.execute("SELECT text, figure_id FROM passages WHERE id = ?", (r["passage_id"],)).fetchone()
+            passages[r["passage_id"]] = {"text": p["text"], "figure_id": p["figure_id"]}
+        left, right = matrix_parts(r["extra"])
         sections[r["section_idx"]]["items"].append({
             "item_id": r["item_id"], "question_id": r["id"], "topic": r["topic"], "qtype": r["qtype"],
-            "difficulty": r["difficulty"], "text": r["text"], "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]],
+            "difficulty": r["difficulty"], "text": r["text"], "figure_id": r["figure_id"],
+            "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]],
+            "left": left, "right": right, "passage_id": r["passage_id"],
             "answer": r["answer"], "solution": r["solution"], "part": r["part"]})
+    for sec in sections:
+        ids = {i["passage_id"] for i in sec["items"] if i["passage_id"]}
+        if ids:
+            sec["passages"] = {str(pid): passages[pid] for pid in ids}
     total = sum(sec["marks"] * len(sec["items"]) for sec in sections)
     n_replaced = conn.execute("SELECT COUNT(*) FROM paper_replacements WHERE paper_id = ?", (paper_id,)).fetchone()[0]
     topics = [r["name"] for r in conn.execute(

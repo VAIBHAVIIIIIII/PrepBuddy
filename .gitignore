@@ -1,0 +1,6 @@
+# the live database holds password hashes and every question bank: never commit it
+data/
+backups/
+__pycache__/
+*.pyc
+.env

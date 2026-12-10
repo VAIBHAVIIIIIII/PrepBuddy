@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlparse
 import ai
 import db
 import engine
+import figures
 import imports
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -41,9 +42,9 @@ class Ctx:
 
 
 class Raw:
-    """A file sent back as it is (an uploaded page shown in the review screen)."""
-    def __init__(self, ctype, data):
-        self.ctype, self.data = ctype, data
+    """A file sent back as it is (an uploaded page or a figure)."""
+    def __init__(self, ctype, data, cache="private, no-store"):
+        self.ctype, self.data, self.cache = ctype, data, cache
 
 
 ROUTES = []
@@ -71,7 +72,10 @@ def need(body, key, label=None):
 
 def question_json(r):
     return {"id": r["id"], "topic_id": r["topic_id"], "topic": r["topic"], "qtype": r["qtype"],
-            "difficulty": r["difficulty"], "difficulty_auto": r["difficulty_auto"], "source": r["source"], "source_ref": r["source_ref"], "text": r["text"],
+            "difficulty": r["difficulty"], "difficulty_auto": r["difficulty_auto"], "source": r["source"], "source_ref": r["source_ref"], "figure_id": r["figure_id"], "text": r["text"],
+            "left": engine.matrix_parts(r["extra"])[0], "right": engine.matrix_parts(r["extra"])[1],
+            "passage_id": r["passage_id"], "passage_pos": r["passage_pos"], "passage_text": r["passage_text"],
+            "passage_figure_id": r["passage_figure_id"],
             "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]], "answer": r["answer"],
             "solution": r["solution"], "status": r["status"], "aside_count": r["aside_count"],
             "times_used": r["times_used"]}
@@ -142,7 +146,7 @@ def validate_spec(spec):
             raise ApiError(400, "Section counts and marks must be numbers.")
         if not clean["name"]:
             raise ApiError(400, "Every section needs a name.")
-        if clean["qtype"] not in engine.QTYPES:
+        if clean["qtype"] not in engine.SECTION_TYPES:
             raise ApiError(400, "Pick a question type for every section.")
         if not 0 <= clean["count"] <= 200 or not 0 <= clean["marks"] <= 50 or not 0 <= clean["negative"] <= 50:
             raise ApiError(400, "Section counts or marks are out of range.")
@@ -239,7 +243,7 @@ def api_workspaces(ctx):
 @route("GET", r"/api/config")
 def api_config(ctx):
     """What the screens need to know about the optional Gemini tagging."""
-    return {"ai": {"enabled": ai.enabled(), "model": ai.model_name()}}
+    return {"ai": {"enabled": ai.enabled(), "model": ai.model_name()}, "figures": figures.capabilities()}
 
 
 @route("GET", r"/api/templates")
@@ -405,18 +409,26 @@ def ws_questions(ctx, ws):
     ws = own_workspace(ctx, ws)
     q = ctx.query
     where, args = ["q.workspace_id = ?"], [ws]
-    for key, col in (("topic", "q.topic_id"), ("qtype", "q.qtype"), ("status", "q.status"), ("difficulty", "q.difficulty"), ("source", "q.source")):
+    for key, col in (("topic", "q.topic_id"), ("status", "q.status"), ("difficulty", "q.difficulty"), ("source", "q.source")):
         if q.get(key, [""])[0]:
             where.append(f"{col} = ?")
             args.append(q[key][0])
+    kind = q.get("qtype", [""])[0]
+    if kind == "comprehension":  # paragraph questions are listed under their own filter
+        where.append("q.passage_id IS NOT NULL")
+    elif kind:
+        where.append("q.qtype = ? AND q.passage_id IS NULL")
+        args.append(kind)
     if q.get("q", [""])[0]:
         where.append("q.text_key LIKE ?")
         args.append("%" + engine.text_key(q["q"][0]) + "%")
     limit = max(1, min(int(q.get("limit", ["50"])[0]), 200))
     offset = max(0, int(q.get("offset", ["0"])[0]))
-    base = " FROM questions q JOIN topics t ON t.id = q.topic_id WHERE " + " AND ".join(where)
+    base = (" FROM questions q JOIN topics t ON t.id = q.topic_id LEFT JOIN passages p ON p.id = q.passage_id WHERE "
+            + " AND ".join(where))
     total = ctx.conn.execute("SELECT COUNT(*)" + base, args).fetchone()[0]
-    rows = ctx.conn.execute("SELECT q.*, t.name AS topic" + base + " ORDER BY q.id DESC LIMIT ? OFFSET ?",
+    rows = ctx.conn.execute("SELECT q.*, t.name AS topic, p.text AS passage_text, p.figure_id AS passage_figure_id" + base + " ORDER BY CASE WHEN q.passage_id IS NULL THEN q.id ELSE (SELECT MAX(m.id) FROM questions m WHERE m.passage_id = q.passage_id) END DESC,"
+                            " q.passage_pos ASC, q.id DESC LIMIT ? OFFSET ?",
                             args + [limit, offset]).fetchall()
     return {"total": total, "questions": [question_json(r) for r in rows]}
 
@@ -438,6 +450,26 @@ def ws_edit_question(ctx, ws, qid):
 def ws_delete_question(ctx, ws, qid):
     ws = own_workspace(ctx, ws)
     engine.delete_question(ctx.conn, ws, int(qid))
+    return {"ok": True}
+
+
+@route("POST", r"/api/ws/(\d+)/passages", role="teacher")
+def ws_add_passage(ctx, ws):
+    ws = own_workspace(ctx, ws)
+    return {"passage_id": engine.create_passage(ctx.conn, ws, ctx.body)}
+
+
+@route("PUT", r"/api/ws/(\d+)/passages/(\d+)", role="teacher")
+def ws_edit_passage(ctx, ws, pid):
+    ws = own_workspace(ctx, ws)
+    engine.update_passage(ctx.conn, ws, int(pid), ctx.body)
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/ws/(\d+)/passages/(\d+)", role="teacher")
+def ws_delete_passage(ctx, ws, pid):
+    ws = own_workspace(ctx, ws)
+    engine.delete_passage(ctx.conn, ws, int(pid))
     return {"ok": True}
 
 
@@ -600,10 +632,10 @@ def import_source(ctx, bid, chunk):
 
 @route("POST", r"/api/imports/(\d+)/save", role="teacher")
 def import_save(ctx, bid):
-    items = ctx.body.get("items")
-    if not isinstance(items, list) or len(items) > 200:
+    items, groups = ctx.body.get("items") or [], ctx.body.get("groups") or []
+    if not isinstance(items, list) or not isinstance(groups, list) or len(items) + len(groups) > 200 or not (items or groups):
         raise ApiError(400, "Send between 1 and 200 questions to save.")
-    return {"results": imports.save_items(ctx.conn, batch_for(ctx, bid), items)}
+    return {"results": imports.save_items(ctx.conn, batch_for(ctx, bid), items, groups)}
 
 
 @route("POST", r"/api/imports/(\d+)/skip", role="teacher")
@@ -615,6 +647,43 @@ def import_skip(ctx, bid):
 def import_discard(ctx, bid):
     imports.discard_batch(ctx.conn, batch_for(ctx, bid))
     return {"ok": True}
+
+
+# ----------------------------------------------------------------------------------------------
+# Figures: pictures attached to questions
+# ----------------------------------------------------------------------------------------------
+
+@route("POST", r"/api/ws/(\d+)/figures", role="teacher", raw=True)
+def ws_add_figure(ctx, ws):
+    ws = own_workspace(ctx, ws)
+    return {"figure_id": figures.store_figure(ctx.conn, ws, ctx.raw)}
+
+
+@route("GET", r"/api/figures/(\d+)")
+def figure_get(ctx, fid):
+    found = figures.figure_file(ctx.conn, int(fid))
+    if not found:
+        raise ApiError(404, "Figure not found.")
+    path, mime, ws_id = found
+    if ctx.user["role"] == "teacher":
+        allowed = ctx.conn.execute("SELECT 1 FROM workspaces WHERE id = ? AND teacher_id = ?", (ws_id, ctx.user["id"])).fetchone()
+    else:  # admins see only figures on finalized papers
+        allowed = ctx.conn.execute(
+            "SELECT 1 FROM paper_items i JOIN papers p ON p.id = i.paper_id JOIN questions q ON q.id = i.question_id "
+            "WHERE q.figure_id = ? AND p.status = 'final'", (int(fid),)).fetchone()
+    if not allowed:
+        raise ApiError(404, "Figure not found.")
+    with open(path, "rb") as fh:
+        return Raw(mime, fh.read(), "private, max-age=86400, immutable")  # a figure never changes once stored
+
+
+@route("POST", r"/api/imports/(\d+)/figure", role="teacher")
+def import_figure(ctx, bid):
+    try:
+        staged = int(ctx.body.get("id"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "Say which question.")
+    return imports.set_figure(ctx.conn, batch_for(ctx, bid), staged, ctx.body.get("figure_id"))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -742,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", result.ctype)
             self.send_header("Content-Length", str(len(result.data)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Cache-Control", result.cache)
             self.send_header("Content-Disposition", "inline")
             self.end_headers()
             self.wfile.write(result.data)
@@ -773,6 +842,7 @@ def main():
     conn = db.connect()
     password = db.init_db(conn)
     imports.purge_old(conn)  # drop upload files older than 30 days
+    figures.purge_orphans(conn)  # and figures nothing refers to any more
     conn.commit()
     conn.close()
     if password:

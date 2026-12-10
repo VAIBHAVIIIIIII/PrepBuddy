@@ -17,7 +17,10 @@ function setTheme(mode) {
 }
 document.documentElement.dataset.theme = document.documentElement.dataset.theme || preferredTheme();
 
-const QTYPE = { mcq_single: 'Single correct', mcq_multi: 'Multiple correct', numerical: 'Numerical' };
+const QTYPE = { mcq_single: 'Single correct', mcq_multi: 'Multiple correct', numerical: 'Numerical', matrix: 'Matrix match' };
+// What a paper section can be: a question type, or whole paragraphs with their questions.
+const SECTION_TYPE = Object.assign({}, QTYPE, { comprehension: 'Paragraph questions' });
+const PASSAGE_TYPES = ['mcq_single', 'mcq_multi', 'numerical']; // what a question inside a paragraph can be
 const LEVEL = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 const STATUS = { fresh: 'Fresh', used: 'Used', set_aside: 'Set aside' };
 
@@ -64,7 +67,10 @@ async function shrinkPhoto(file, maxSide = 1800) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff'; // JPEG has no transparency, so transparent areas must start white
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   if (bitmap.close) bitmap.close();
   return new Promise((resolve, reject) => canvas.toBlob(
     (b) => (b ? resolve(b) : reject(new Error('Could not prepare the photo.'))), 'image/jpeg', 0.85));
@@ -125,4 +131,40 @@ function marksLine(sec) {
   if (sec.partial) parts.push('partial marks for partly correct answers');
   parts.push(sec.negative ? `\u2212${sec.negative} for a wrong answer` : 'no negative marking');
   return parts.join(', ');
+}
+
+/* ---------- matrix match: Column I (A, B, C...) against Column II (P, Q, R...) ---------- */
+const LEFT_LABELS = 'ABCDEF';
+const RIGHT_LABELS = 'PQRSTU';
+const MATRIX_HINT = 'Pairs like A-P,Q;B-R;C-S;D-T. Give every Column I row at least one match.';
+
+function splitLines(text) { return String(text || '').split('\n').map((x) => x.trim()).filter(Boolean); }
+
+function matrixNode(left, right) {
+  const rows = Math.max(left.length, right.length);
+  const cell = (items, labels, i) => (i < items.length
+    ? h('td', {}, h('span', { class: 'opt-key' }, '(' + labels[i] + ')'), mathText(items[i], 'span')) : h('td'));
+  const body = [];
+  for (let i = 0; i < rows; i += 1) body.push(h('tr', {}, cell(left, LEFT_LABELS, i), cell(right, RIGHT_LABELS, i)));
+  return h('table', { class: 'matrix' }, h('thead', {}, h('tr', {}, h('th', {}, 'Column I'), h('th', {}, 'Column II'))), h('tbody', {}, body));
+}
+
+// Two boxes, one item per line. Labels are added for the teacher.
+function matrixEditor(v, onInput) {
+  const left = h('textarea', { 'aria-label': 'Column I', value: (v.left || []).join('\n'), placeholder: 'One item per line, 2 to 6 items' });
+  const right = h('textarea', { 'aria-label': 'Column II', value: (v.right || []).join('\n'), placeholder: 'One item per line, 2 to 6 items' });
+  [left, right].forEach((el) => el.addEventListener('input', () => onInput && onInput()));
+  const box = (label, el) => h('div', { class: 'field' }, h('label', {}, label), el);
+  return {
+    el: h('div', { class: 'grid2' }, box('Column I (labelled A, B, C...)', left), box('Column II (labelled P, Q, R...)', right)),
+    left: () => splitLines(left.value), right: () => splitLines(right.value),
+    set: (l, r) => { left.value = (l || []).join('\n'); right.value = (r || []).join('\n'); },
+    inputs: [left, right],
+  };
+}
+
+// A paragraph shown above its questions, with the figure if it has one.
+function passageNode(text, figureId) {
+  return h('div', { class: 'passage' }, h('div', { class: 'passage-label' }, 'Paragraph'), mathText(text, 'div', 'passage-text'),
+    figureId ? h('img', { class: 'fig', src: '/api/figures/' + figureId, alt: 'Figure for the paragraph' }) : null);
 }

@@ -182,7 +182,14 @@ Rules:
 - Skip headings, general instructions, page numbers, advertisements, and any question that is cut off at the
   edge of the page. Do not repeat a question.
 - type is one of: mcq_single (four options, exactly one correct), mcq_multi (four options, one or more correct),
-  numerical (the answer is a number and there are no options).
+  numerical (the answer is a number and there are no options), matrix (a "match the following" question).
+- matrix: left lists the Column I items in order and right lists the Column II items in order, each as plain text
+  without the labels (A, B, C or P, Q, R). options is []. answer gives the matches per row when the page shows
+  them, like "A-P,Q;B-R;C-S;D-T".
+- paragraph (comprehension) questions: when several questions follow one shared passage, write each question
+  separately with the same passage_key (such as "P1") and the complete passage text in passage, repeated on
+  each of them. Every such question has its own type (mcq_single, mcq_multi or numerical), options and answer.
+  A question without a shared passage has "" for both passage_key and passage.
 - options: exactly four strings for A, B, C, D without the letter label. Use [] for numerical questions.
 - answer: fill it only when the page itself shows the correct answer (an answer key, a marked option, a printed
   solution). Use letters like "B" or "A,C" for MCQs and a plain number for numerical questions. Otherwise use "".
@@ -201,7 +208,7 @@ Allowed topics:
 {topics}
 
 Copy every complete question on the attached pages. Reply with JSON only, in this shape:
-{{"questions":[{{"text":"","type":"mcq_single","options":["","","",""],"answer":"","solution":"","topic":"","difficulty":"medium","has_figure":false,"figure_note":""}}]}}"""
+{{"questions":[{{"text":"","type":"mcq_single","options":["","","",""],"answer":"","solution":"","topic":"","difficulty":"medium","has_figure":false,"figure_note":"","left":[],"right":[],"passage_key":"","passage":""}}]}}"""
 
 
 def _salvage_questions(text):
@@ -250,6 +257,10 @@ def parse_extracted(text):
             "difficulty": str(row.get("difficulty") or "").strip().lower(),
             "has_figure": bool(row.get("has_figure")),
             "figure_note": str(row.get("figure_note") or "").strip()[:200],
+            "left": [str(v).strip() for v in row.get("left") or [] if str(v).strip()][:6] if isinstance(row.get("left"), list) else [],
+            "right": [str(v).strip() for v in row.get("right") or [] if str(v).strip()][:6] if isinstance(row.get("right"), list) else [],
+            "passage_key": str(row.get("passage_key") or "").strip()[:40],
+            "passage": str(row.get("passage") or "").strip(),
         })
     return out
 

@@ -256,3 +256,29 @@ progress.read { width: 100%; height: .75rem; accent-color: var(--ink); }
 .rv-source img { display: block; max-height: 84px; max-width: 140px; border-radius: 12px; border: 1px solid var(--line); }
 .chip.warn { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 @media (max-width: 860px) { .choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rv-grid { grid-template-columns: 1fr; } }
+
+/* figures */
+.fig { display: block; max-width: min(100%, 420px); max-height: 280px; margin: .6rem 0; border-radius: 12px; border: 1px solid var(--line); background: #fff; }
+.fig-box { display: flex; flex-direction: column; gap: .5rem; align-items: flex-start; }
+
+/* ---------- matrix match and paragraph questions ---------- */
+table.matrix { width: auto; min-width: min(100%, 22rem); margin: .6rem 0 .2rem; border-collapse: collapse; }
+table.matrix th, table.matrix td { border: 1px solid var(--line); padding: .35rem .7rem; text-align: left; vertical-align: top; font-weight: 400; }
+table.matrix th { font-weight: 700; background: var(--mist, transparent); }
+.passage { border-left: 4px solid var(--sage-ink, var(--line)); background: color-mix(in srgb, var(--line) 35%, transparent); border-radius: 0 12px 12px 0; padding: .7rem 1rem; margin: .5rem 0 .8rem; }
+.passage-label { font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--graphite); margin-bottom: .25rem; }
+.passage-text { font-family: var(--serif); white-space: pre-wrap; }
+.pcard .subs, .pgroup, .rv .subs { display: flex; flex-direction: column; gap: .6rem; }
+.pcard .subs { margin-top: .6rem; }
+.q.sub { margin-left: 1rem; background: transparent; }
+.q.sub + .q.sub { margin-top: 0; }
+.rv.group .subs { margin-top: 1rem; padding-left: 1rem; border-left: 3px solid var(--line); }
+.rv.sub { background: transparent; padding: .9rem 1.1rem; }
+.rv.sub .rv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sub-editor { padding: 1rem; }
+.pgroup { margin: .4rem 0 .6rem; }
+.pgroup .pq { padding-top: .2rem; }
+@media (max-width: 860px) { .q.sub { margin-left: .3rem; } }
+
+/* an element with the hidden attribute must stay hidden even when a class sets display */
+[hidden] { display: none !important; }

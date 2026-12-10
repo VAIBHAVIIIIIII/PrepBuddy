@@ -21,8 +21,11 @@
   root.append(toolbar, page);
 
   function questionNode(it, no) {
-    const body = h('div', { class: 'body' }, mathText(it.text, 'div', 'text'));
-    if (it.qtype !== 'numerical') {
+    const body = h('div', { class: 'body' }, mathText(it.text, 'div', 'text'),
+      it.figure_id ? h('img', { class: 'fig', src: '/api/figures/' + it.figure_id, alt: 'Figure for question ' + no }) : null);
+    if (it.qtype === 'matrix') {
+      body.append(matrixNode(it.left, it.right), h('div', { class: 'blank' }, 'Answer: ________________'));
+    } else if (it.qtype !== 'numerical') {
       body.append(h('ul', { class: 'opts' }, it.options.map((o, i) =>
         h('li', {}, h('span', {}, '(' + 'ABCD'[i] + ')'), mathText(o, 'span')))));
     } else {
@@ -44,11 +47,23 @@
     for (const sec of paper.sections) {
       if (!sec.items.length) continue;
       const box = h('section', { class: 'sec' },
-        h('h2', {}, sec.name + ' (' + QTYPE[sec.qtype] + ')'),
+        h('h2', {}, sec.name + ' (' + SECTION_TYPE[sec.qtype] + ')'),
         h('div', { class: 'rule' }, (sec.instructions ? sec.instructions + ' ' : '') + marksLine(sec) + '.'));
+      let group = null, groupId = null;
       for (const it of sec.items) {
         n += 1;
-        box.append(questionNode(it, n));
+        if (it.passage_id) {
+          if (groupId !== it.passage_id) {  // a paragraph is printed once, above its questions, and stays together
+            const ps = sec.passages[String(it.passage_id)];
+            groupId = it.passage_id;
+            group = h('div', { class: 'pgroup' }, passageNode(ps.text, ps.figure_id));
+            box.append(group);
+          }
+          group.append(questionNode(it, n));
+        } else {
+          group = null; groupId = null;
+          box.append(questionNode(it, n));
+        }
         keyRows.push({ no: n, answer: it.answer, solution: it.solution });
       }
       page.append(box);

@@ -175,14 +175,20 @@ async function tabBank(ws, body) {
   const more = h('button', { class: 'btn', type: 'button', hidden: true }, 'Show more');
   const count = h('span', { class: 'muted' });
   let offset = 0;
+  let lastGroup = null; // the paragraph card that the next paragraph question joins
 
   async function load(reset) {
-    if (reset) { offset = 0; list.replaceChildren(); }
+    if (reset) { offset = 0; lastGroup = null; list.replaceChildren(); }
     const qs = new URLSearchParams({ limit: 30, offset });
     Object.entries(filters).forEach(([k, v]) => { if (v) qs.set(k, v); });
     const data = await attempt(() => api('GET', `/api/ws/${ws.id}/questions?${qs}`));
     if (!data) return;
-    data.questions.forEach((q) => list.append(questionCard(ws, q, () => load(true))));
+    data.questions.forEach((q) => {
+      const card = questionCard(ws, q, () => load(true));
+      if (!q.passage_id) { lastGroup = null; list.append(card); return; }
+      if (!lastGroup || lastGroup.id !== q.passage_id) { lastGroup = passageCard(ws, q, () => load(true)); list.append(lastGroup.el); }
+      lastGroup.add(card);
+    });
     offset += data.questions.length;
     more.hidden = offset >= data.total;
     count.textContent = data.total + (data.total === 1 ? ' question' : ' questions');
@@ -198,9 +204,9 @@ async function tabBank(ws, body) {
         h('span', {}, h('span', { class: 'n used' }, 'n'), ' used: in a finished paper this round'),
         h('span', {}, h('span', { class: 'n set_aside' }, 'n'), ' set aside: you replaced it')),
       stats.topics.length ? h('div', { style: 'overflow-x:auto' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Topic', 'Single correct', 'Multiple correct', 'Numerical'].map((t) => h('th', {}, t)))),
+        h('thead', {}, h('tr', {}, ['Topic', 'Single correct', 'Multiple correct', 'Numerical', 'Matrix match', 'Paragraphs'].map((t) => h('th', {}, t)))),
         h('tbody', {}, stats.topics.map((t) => h('tr', {}, h('td', {}, t.topic),
-          statCell(t.types.mcq_single), statCell(t.types.mcq_multi), statCell(t.types.numerical))))))
+          statCell(t.types.mcq_single), statCell(t.types.mcq_multi), statCell(t.types.numerical), statCell(t.types.matrix), statCell(t.types.comprehension))))))
         : h('p', { class: 'muted' }, 'Nothing here yet.'));
   }
   paintStats();
@@ -247,7 +253,7 @@ async function tabBank(ws, body) {
     h('div', { class: 'row spread', style: 'margin:1.2rem 0 0' },
       h('div', { class: 'row' },
         sel('topic', [['', 'All topics']].concat(ws.topics.map((t) => [t.id, t.name]))),
-        sel('qtype', [['', 'All types'], ['mcq_single', 'Single correct'], ['mcq_multi', 'Multiple correct'], ['numerical', 'Numerical']]),
+        sel('qtype', [['', 'All types']].concat(Object.entries(QTYPE), [['comprehension', 'Paragraph questions']])),
         sel('status', [['', 'Any state'], ['fresh', 'Fresh'], ['used', 'Used'], ['set_aside', 'Set aside']]),
         sel('source', [['', 'Any source'], ['new', 'My own questions'], ['pyq', 'Past-year papers']])),
       h('div', { class: 'row', style: 'margin-left:auto' }, aiNote, tagBtn)),
@@ -258,41 +264,129 @@ async function tabBank(ws, body) {
 
 function questionCard(ws, q, reload) {
   const letters = new Set(q.answer.split(','));
-  const detail = h('div', { hidden: true },
-    q.qtype === 'numerical'
-      ? h('div', { class: 'answer-line' }, 'Answer: ' + q.answer)
+  const choices = q.qtype === 'numerical' ? h('div', { class: 'answer-line' }, 'Answer: ' + q.answer)
+    : q.qtype === 'matrix' ? h('div', {}, h('div', { class: 'answer-line' }, 'Answer: ' + q.answer))
       : h('ul', { class: 'opts' }, q.options.map((o, i) => h('li', { class: letters.has('ABCD'[i]) ? 'correct' : '' },
-        h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span')))),
+        h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span'))));
+  const detail = h('div', { hidden: true }, choices,
     q.solution ? h('div', { class: 'small muted', style: 'margin-top:.5rem' }, 'Solution: ', mathText(q.solution, 'span')) : null);
   const toggle = h('button', { class: 'btn small', type: 'button', onclick: () => {
     detail.hidden = !detail.hidden; toggle.textContent = detail.hidden ? 'Show answer' : 'Hide answer';
   } }, 'Show answer');
-  return h('article', { class: 'q' },
-    h('div', { class: 'q-meta' }, chip(q.topic), chip(QTYPE[q.qtype]), chip(LEVEL[q.difficulty]), chip(STATUS[q.status], q.status),
+  return h('article', { class: 'q' + (q.passage_id ? ' sub' : '') },
+    h('div', { class: 'q-meta' }, q.passage_id ? chip('Question ' + q.passage_pos) : chip(q.topic), chip(QTYPE[q.qtype]), chip(LEVEL[q.difficulty]), chip(STATUS[q.status], q.status),
       q.difficulty_auto ? chip('Gemini', 'ai') : null,
       q.source === 'pyq' ? chip(q.source_ref ? 'PYQ: ' + q.source_ref : 'PYQ') : null,
       q.times_used ? chip('used ' + q.times_used + 'x') : null),
-    mathText(q.text, 'div', 'q-text'), detail,
+    mathText(q.text, 'div', 'q-text'),
+    q.qtype === 'matrix' ? matrixNode(q.left, q.right) : null,
+    q.figure_id ? h('img', { class: 'fig', src: '/api/figures/' + q.figure_id, alt: 'Figure for this question', loading: 'lazy' }) : null,
+    detail,
     h('div', { class: 'q-actions' }, toggle,
       h('button', { class: 'btn small', type: 'button', onclick: () => {
         const dlg = openDialog('Edit question', questionForm(ws, q, async () => { dlg.close(); toast('Question saved.'); reload(); }));
       } }, 'Edit'),
       h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
-        if (!confirm('Delete this question from the bank?')) return;
+        if (!confirm(q.passage_id ? 'Delete this question from its paragraph?' : 'Delete this question from the bank?')) return;
         if (await attempt(() => api('DELETE', `/api/ws/${ws.id}/questions/${q.id}`))) { toast('Question deleted.'); await refreshWorkspaces(); reload(); }
       } }, 'Delete')));
 }
 
+// A paragraph and its questions, shown as one block. The questions are added to it as they load.
+function passageCard(ws, q, reload) {
+  const subs = h('div', { class: 'subs' });
+  const head = h('div', { class: 'q-meta' }, chip(q.topic), chip('Paragraph'), q.source === 'pyq' ? chip(q.source_ref ? 'PYQ: ' + q.source_ref : 'PYQ') : null);
+  const el = h('article', { class: 'q pcard' }, head, passageNode(q.passage_text, q.passage_figure_id), subs,
+    h('div', { class: 'q-actions' },
+      h('button', { class: 'btn small', type: 'button', onclick: () => {
+        const dlg = openDialog('Edit paragraph', passageEditForm(ws, q, () => { dlg.close(); toast('Paragraph saved.'); reload(); }));
+      } }, 'Edit paragraph'),
+      h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+        if (!confirm('Delete this paragraph and all its questions?')) return;
+        if (await attempt(() => api('DELETE', `/api/ws/${ws.id}/passages/${q.passage_id}`))) { toast('Paragraph deleted.'); await refreshWorkspaces(); reload(); }
+      } }, 'Delete paragraph')));
+  return { id: q.passage_id, el, add: (card) => subs.append(card) };
+}
+
+function passageEditForm(ws, q, onSaved) {
+  const topic = h('select', { required: true, value: q.topic_id }, ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+  const text = h('textarea', { required: true, value: q.passage_text, style: 'min-height:9rem' });
+  const fig = figureControl(ws, q.passage_figure_id);
+  const err = h('div', { class: 'error', role: 'alert' });
+  return h('form', { class: 'stack', onsubmit: async (ev) => {
+    ev.preventDefault(); err.textContent = '';
+    try {
+      await api('PUT', `/api/ws/${ws.id}/passages/${q.passage_id}`, { topic_id: Number(topic.value), text: text.value, figure_id: fig.get() });
+      await refreshWorkspaces(); onSaved();
+    } catch (e) { err.textContent = e.message; }
+  } }, field('Topic', topic), field('Paragraph', text), fig.el, err,
+  h('p', { class: 'hint' }, 'Edit the questions of this paragraph one by one with their own Edit buttons.'),
+  h('button', { class: 'btn primary', type: 'submit' }, 'Save paragraph'));
+}
+
+/* ---------- a picture attached to a question ---------- */
+// The teacher takes a photo or picks an image. It is shrunk here (1200 px, JPEG on a white background) and
+// compressed again on the server. Nothing is read from the picture: it is shown as it is.
+function figureControl(ws, initialId, onChange) {
+  let id = initialId || null;
+  const box = h('div', { class: 'fig-box' });
+  const status = h('div', { class: 'small muted', 'aria-live': 'polite' });
+  async function pick(e) {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    status.textContent = 'Uploading\u2026';
+    try {
+      const blob = await shrinkPhoto(f, 1200);
+      const r = await uploadFile(`/api/ws/${ws.id}/figures`, blob);
+      if (onChange) await onChange(r.figure_id);
+      id = r.figure_id;
+    } catch (err) { toast(err.message, true); }
+    status.textContent = '';
+    paint();
+  }
+  const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: pick });
+  const picker = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: pick });
+  function paint() {
+    put(box, id ? h('img', { class: 'fig', src: '/api/figures/' + id, alt: 'Figure attached to this question' }) : null,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => camera.click() }, id ? 'Retake photo' : 'Take a photo'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => picker.click() }, id ? 'Choose another image' : 'Choose an image'),
+        id ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+          try { if (onChange) await onChange(null); id = null; } catch (err) { toast(err.message, true); }
+          paint();
+        } }, 'Remove figure') : null),
+      status, camera, picker);
+  }
+  paint();
+  return {
+    el: h('div', { class: 'field' }, h('label', {}, 'Figure (optional)'), box,
+      h('div', { class: 'hint' }, 'A diagram, graph or circuit that the question needs. On a phone "Take a photo" opens the camera.')),
+    get: () => id,
+    reset: () => { id = null; paint(); },
+  };
+}
+
+function answerHint(t) {
+  return t === 'mcq_single' ? 'One letter: A, B, C or D.' : t === 'mcq_multi' ? 'One or more letters, like A,C.'
+    : t === 'matrix' ? MATRIX_HINT : 'A number, like 12.5';
+}
+
 function questionForm(ws, q, onSaved) {
-  const v = q || { topic_id: '', qtype: 'mcq_single', difficulty: 'auto', text: '', options: ['', '', '', ''], answer: '', solution: '' };
-  const topic = h('select', { required: true, value: v.topic_id }, h('option', { value: '' }, 'Choose a topic'),
+  const inPassage = !!(q && q.passage_id); // a question of a paragraph: same topic as the paragraph, no matrix
+  const v = q || { topic_id: '', qtype: 'mcq_single', difficulty: 'auto', text: '', options: ['', '', '', ''], answer: '', solution: '', left: [], right: [] };
+  const topic = h('select', { required: true, value: v.topic_id, disabled: inPassage }, h('option', { value: '' }, 'Choose a topic'),
     ws.topics.map((t) => h('option', { value: t.id }, t.name)));
-  const qtype = h('select', { value: v.qtype }, Object.entries(QTYPE).map(([k, l]) => h('option', { value: k }, l)));
-  const diff = h('select', { value: v.difficulty }, [['auto', 'Auto (Gemini)']]
+  const qtype = h('select', { value: v.qtype }, Object.entries(QTYPE).filter(([k]) => !inPassage || PASSAGE_TYPES.includes(k))
+    .map(([k, l]) => h('option', { value: k }, l)));
+  const diff = h('select', { value: v.difficulty }, (inPassage ? [] : [['auto', 'Auto (Gemini)']])
     .concat(Object.entries(LEVEL)).map(([k, l]) => h('option', { value: k }, l)));
   const text = h('textarea', { required: true, value: v.text, placeholder: 'Write the question. Put formulas between dollar signs, like $v = u + at$.' });
   const opts = [0, 1, 2, 3].map((i) => h('input', { type: 'text', value: v.options[i], 'aria-label': 'Option ' + 'ABCD'[i] }));
   const optBox = h('div', { class: 'grid2' }, opts.map((o, i) => field('Option ' + 'ABCD'[i], o)));
+  let timer;
+  const later = () => { clearTimeout(timer); timer = setTimeout(sync, 200); };
+  const mx = matrixEditor(v, later);
   const answer = h('input', { type: 'text', value: v.answer, required: true });
   const answerField = field('Correct answer', answer);
   const hintEl = answerField.querySelector('.hint') || answerField.appendChild(h('div', { class: 'hint' }));
@@ -302,36 +396,101 @@ function questionForm(ws, q, onSaved) {
 
   function sync() {
     const t = qtype.value;
-    optBox.hidden = t === 'numerical';
-    hintEl.textContent = t === 'mcq_single' ? 'One letter: A, B, C or D.' : t === 'mcq_multi' ? 'One or more letters, like A,C.' : 'A number, like 12.5';
+    optBox.hidden = t === 'numerical' || t === 'matrix';
+    mx.el.hidden = t !== 'matrix';
+    hintEl.textContent = answerHint(t);
     put(preview, mathText(text.value || 'Preview appears here.'),
-      t === 'numerical' ? null : h('ul', { class: 'opts' }, opts.map((o, i) => h('li', {}, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o.value, 'span')))));
+      t === 'matrix' ? matrixNode(mx.left(), mx.right()) : null,
+      t === 'numerical' || t === 'matrix' ? null : h('ul', { class: 'opts' }, opts.map((o, i) => h('li', {}, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o.value, 'span')))));
   }
-  let timer;
-  [qtype, text, ...opts].forEach((el) => el.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(sync, 200); }));
+  [qtype, text, ...opts].forEach((el) => el.addEventListener('input', later));
   qtype.addEventListener('change', sync);
   sync();
 
+  const fig = figureControl(ws, v.figure_id);
   const form = h('form', { class: 'stack', onsubmit: async (ev) => {
     ev.preventDefault();
     err.textContent = '';
     const payload = { topic_id: Number(topic.value), qtype: qtype.value, difficulty: diff.value, text: text.value,
-      opt_a: opts[0].value, opt_b: opts[1].value, opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, solution: solution.value };
+      opt_a: opts[0].value, opt_b: opts[1].value, opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, solution: solution.value, figure_id: fig.get() };
+    if (qtype.value === 'matrix') { payload.left = mx.left(); payload.right = mx.right(); }
     try {
       if (q) await api('PUT', `/api/ws/${ws.id}/questions/${q.id}`, payload);
       else await api('POST', `/api/ws/${ws.id}/questions`, payload);
-      if (!q) { text.value = ''; opts.forEach((o) => { o.value = ''; }); answer.value = ''; solution.value = ''; sync(); text.focus(); }
+      if (!q) { text.value = ''; opts.forEach((o) => { o.value = ''; }); mx.set([], []); answer.value = ''; solution.value = ''; fig.reset(); sync(); text.focus(); }
       await refreshWorkspaces();
       onSaved();
     } catch (e) { err.textContent = e.message; }
   } },
   field('Topic', topic),
   h('div', { class: 'grid2' }, field('Type', qtype), field('Difficulty', diff)),
-  h('p', { class: 'hint', style: 'margin:-.3rem 0 .9rem' },
+  inPassage ? null : h('p', { class: 'hint', style: 'margin:-.3rem 0 .9rem' },
     'Auto asks Gemini to read the question and tag it easy, medium or hard. Pick a level to set it yourself.'),
-  field('Question', text), optBox, answerField, field('Solution', solution), preview, err,
+  field('Question', text), mx.el, optBox, answerField, field('Solution', solution), fig.el, preview, err,
   h('button', { class: 'btn primary', type: 'submit' }, q ? 'Save question' : 'Add question'));
   return form;
+}
+
+/* ---------- a paragraph with its questions ---------- */
+// One question inside a paragraph: a type (never matrix), a level, the text, options and the answer.
+function subQuestionEditor(no, onRemove) {
+  const qtype = h('select', { 'aria-label': 'Type' }, PASSAGE_TYPES.map((k) => h('option', { value: k }, QTYPE[k])));
+  const diff = h('select', { 'aria-label': 'Difficulty', value: '2' }, Object.entries(LEVEL).map(([k, l]) => h('option', { value: k }, l)));
+  const text = h('textarea', { 'aria-label': 'Question', required: true, style: 'min-height:4rem' });
+  const opts = [0, 1, 2, 3].map((i) => h('input', { type: 'text', 'aria-label': 'Option ' + 'ABCD'[i] }));
+  const optBox = h('div', { class: 'grid2' }, opts.map((o, i) => field('Option ' + 'ABCD'[i], o)));
+  const answer = h('input', { type: 'text', required: true, 'aria-label': 'Correct answer' });
+  const hint = h('div', { class: 'hint' });
+  const solution = h('textarea', { 'aria-label': 'Solution', style: 'min-height:3rem' });
+  const sync = () => { optBox.hidden = qtype.value === 'numerical'; hint.textContent = answerHint(qtype.value); };
+  qtype.addEventListener('change', sync);
+  sync();
+  const el = h('div', { class: 'card stack sub-editor' },
+    h('div', { class: 'row spread' }, h('strong', { class: 'sub-no' }, 'Question ' + no), onRemove ? h('button', { class: 'btn small danger', type: 'button', onclick: onRemove }, 'Remove') : null),
+    h('div', { class: 'grid2' }, field('Type', qtype), field('Difficulty', diff)),
+    field('Question', text), optBox, h('div', {}, field('Correct answer', answer), hint), field('Solution', solution));
+  return {
+    el,
+    setNo: (n) => { el.querySelector('.sub-no').textContent = 'Question ' + n; },
+    get: () => ({ qtype: qtype.value, difficulty: Number(diff.value), text: text.value, opt_a: opts[0].value, opt_b: opts[1].value,
+      opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, solution: solution.value }),
+    clear: () => { [text, answer, solution, ...opts].forEach((i) => { i.value = ''; }); },
+  };
+}
+
+function passageForm(ws, onSaved) {
+  const topic = h('select', { required: true }, h('option', { value: '' }, 'Choose a topic'), ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+  const text = h('textarea', { required: true, style: 'min-height:9rem', placeholder: 'Paste or type the paragraph. Put formulas between dollar signs.' });
+  const fig = figureControl(ws, null);
+  const err = h('div', { class: 'error', role: 'alert' });
+  const preview = h('div', { class: 'preview', 'aria-live': 'polite' });
+  const list = h('div', { class: 'stack' });
+  const subs = [];
+  let timer;
+  text.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => put(preview, text.value ? passageNode(text.value, null) : null), 250); });
+  const addBtn = h('button', { class: 'btn small', type: 'button', onclick: () => addSub() }, 'Add another question');
+  function renumber() { subs.forEach((s, i) => s.setNo(i + 1)); addBtn.hidden = subs.length >= 6; }
+  function addSub() {
+    const sub = subQuestionEditor(subs.length + 1, () => {
+      if (subs.length <= 1) return;
+      subs.splice(subs.indexOf(sub), 1); sub.el.remove(); renumber();
+    });
+    subs.push(sub); list.append(sub.el); renumber();
+  }
+  addSub();
+  return h('form', { class: 'stack', onsubmit: async (ev) => {
+    ev.preventDefault(); err.textContent = '';
+    try {
+      await api('POST', `/api/ws/${ws.id}/passages`, { topic_id: Number(topic.value), text: text.value, figure_id: fig.get(), questions: subs.map((s) => s.get()) });
+      await refreshWorkspaces();
+      text.value = ''; put(preview); fig.reset(); subs.splice(1).forEach((s) => s.el.remove()); subs[0].clear(); renumber();
+      onSaved();
+    } catch (e) { err.textContent = e.message; }
+  } },
+  field('Topic', topic), field('Paragraph', text), fig.el, preview,
+  h('h3', {}, 'Questions on this paragraph'),
+  h('p', { class: 'hint', style: 'margin-top:.2rem' }, 'Between 1 and 6. The paragraph and its questions always go into a paper together, and are used up and replaced together.'),
+  list, addBtn, err, h('button', { class: 'btn primary', type: 'submit' }, 'Save paragraph'));
 }
 
 /* ---------- add questions: choose how, then read, review and save ---------- */
@@ -459,7 +618,7 @@ async function tabAdd(ws, body) {
     const paste = h('textarea', { style: 'font-family:monospace;min-height:7rem', placeholder: 'Or paste CSV rows here' });
     const file = h('input', { type: 'file', accept: '.csv,text/csv', onchange: async (e) => { const f = e.target.files[0]; if (f) paste.value = await f.text(); } });
     box.append(h('div', { class: 'card stack' }, h('h2', {}, 'Import a CSV file'),
-      h('p', { class: 'muted' }, 'Export your sheet from Excel as CSV. Columns: topic, type, question, option_a to option_d, answer, solution, and difficulty if you want to set it yourself. Leave difficulty empty and Gemini tags it. Optional columns source (new or pyq) and source_ref override the choices below. Topic names must match the ones in this subject.'),
+      h('p', { class: 'muted' }, 'Export your sheet from Excel as CSV. Columns: topic, type, question, option_a to option_d, answer, solution, and difficulty if you want to set it yourself. Leave difficulty empty and Gemini tags it. For matrix match questions use type matrix and fill the columns left and right, with the items separated by | and the answer like A-P,Q;B-R. Optional columns source (new or pyq) and source_ref override the choices below. Topic names must match the ones in this subject.'),
       h('a', { href: '/sample_questions.csv', download: 'sample_questions.csv' }, 'Download a sample file'),
       src.el, field('CSV file', file), paste,
       h('div', {}, h('button', { class: 'btn primary', type: 'button', onclick: async () => {
@@ -477,11 +636,17 @@ async function tabAdd(ws, body) {
       questionForm(ws, null, () => toast('Question added.'))));
   }
 
+  function paintPara(box) {
+    box.append(h('div', { class: 'card' }, h('h2', { style: 'margin-bottom:1rem' }, 'Type a paragraph with its questions'),
+      passageForm(ws, () => toast('Paragraph added.'))));
+  }
+
   const choices = [
     ['pdf', 'Upload a PDF', 'Papers, chapters or a scanned book', paintPdf],
     ['photo', 'Capture a photo', 'Camera or pictures of pages', paintPhoto],
     ['csv', 'Import a CSV', 'A sheet you already have', paintCsv],
-    ['one', 'Type one question', 'Write or paste a single question', paintOne],
+    ['one', 'Type one question', 'Single, multiple, numerical or matrix match', paintOne],
+    ['para', 'Type a paragraph', 'A comprehension passage with its questions', paintPara],
   ];
   const grid = h('div', { class: 'choice-grid', role: 'group', 'aria-label': 'How do you want to add questions?' }, choices.map(([key, title, hint]) =>
     h('button', { type: 'button', class: 'choice', 'data-key': key, 'aria-pressed': 'false', onclick: () => choose(key) }, h('strong', {}, title), h('span', { class: 'small muted' }, hint))));
@@ -521,32 +686,36 @@ async function tabReview(ws, body, batchId) {
   const ui = readProgress();
   const unread = d.chunks - d.done.length;
 
-  function reviewCard(item) {
+  function reviewCard(item, inGroup) {
     const topic = h('select', { 'aria-label': 'Topic', value: item.topic_id || '' }, h('option', { value: '' }, 'Choose a topic'),
       ws.topics.map((t) => h('option', { value: t.id }, t.name)));
-    const qtype = h('select', { 'aria-label': 'Type', value: item.qtype }, Object.entries(QTYPE).map(([k, l]) => h('option', { value: k }, l)));
+    const qtype = h('select', { 'aria-label': 'Type', value: item.qtype }, Object.entries(QTYPE).filter(([k]) => !inGroup || PASSAGE_TYPES.includes(k)).map(([k, l]) => h('option', { value: k }, l)));
     const diff = h('select', { 'aria-label': 'Difficulty', value: item.difficulty }, Object.entries(LEVEL).map(([k, l]) => h('option', { value: k }, l)));
     const text = h('textarea', { 'aria-label': 'Question', value: item.text });
     const opts = [0, 1, 2, 3].map((i) => h('input', { type: 'text', value: item.options[i] || '', 'aria-label': 'Option ' + 'ABCD'[i] }));
     const optBox = h('div', { class: 'grid2' }, opts.map((o, i) => field('Option ' + 'ABCD'[i], o)));
+    let timer;
+    const later = () => { clearTimeout(timer); timer = setTimeout(sync, 200); };
+    const mx = matrixEditor(item, later);
     const answer = h('input', { type: 'text', value: item.answer, 'aria-label': 'Correct answer' });
-    const answerHint = h('div', { class: 'hint' });
+    const answerNote = h('div', { class: 'hint' });
     const solution = h('textarea', { 'aria-label': 'Solution', value: item.solution, style: 'min-height:3.5rem' });
     const preview = h('div', { class: 'preview', 'aria-live': 'polite' });
-    const pick = h('input', { type: 'checkbox', 'aria-label': 'Save this question', checked: !item.duplicate && !!item.answer && !!item.topic_id });
+    const pick = inGroup ? null : h('input', { type: 'checkbox', 'aria-label': 'Save this question', checked: !item.duplicate && !!item.answer && !!item.topic_id && !(item.has_figure && !item.figure_id) });
     const err = h('div', { class: 'error', role: 'alert' });
-    const card = h('article', { class: 'rv' });
+    const fig = inGroup ? null : figureControl(ws, item.figure_id, (figureId) => api('POST', `/api/imports/${d.id}/figure`, { id: item.id, figure_id: figureId }));
+    const card = h('article', { class: inGroup ? 'rv sub' : 'rv' });
 
     function sync() {
-      optBox.hidden = qtype.value === 'numerical';
-      answerHint.textContent = answer.value.trim() ? (qtype.value === 'mcq_single' ? 'One letter: A, B, C or D.' : qtype.value === 'mcq_multi' ? 'Letters like A,C.' : 'A number.')
-        : 'The pages did not show an answer. Enter it before saving.';
-      answerHint.className = answer.value.trim() ? 'hint' : 'hint error';
+      optBox.hidden = qtype.value === 'numerical' || qtype.value === 'matrix';
+      mx.el.hidden = qtype.value !== 'matrix';
+      answerNote.textContent = answer.value.trim() ? answerHint(qtype.value) : 'The pages did not show an answer. Enter it before saving.';
+      answerNote.className = answer.value.trim() ? 'hint' : 'hint error';
       put(preview, mathText(text.value || ' '),
-        qtype.value === 'numerical' ? null : h('ul', { class: 'opts' }, opts.map((o, i) => h('li', {}, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o.value, 'span')))));
+        qtype.value === 'matrix' ? matrixNode(mx.left(), mx.right()) : null,
+        qtype.value === 'numerical' || qtype.value === 'matrix' ? null : h('ul', { class: 'opts' }, opts.map((o, i) => h('li', {}, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o.value, 'span')))));
     }
-    let timer;
-    [qtype, text, answer, ...opts].forEach((el) => el.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(sync, 200); }));
+    [qtype, text, answer, ...opts].forEach((el) => el.addEventListener('input', later));
     qtype.addEventListener('change', sync);
     sync();
 
@@ -555,21 +724,52 @@ async function tabReview(ws, body, batchId) {
         h('img', { src: `/api/imports/${d.id}/source/${item.chunk}`, alt: 'Source photo for this question' }))
       : h('a', { href: `/api/imports/${d.id}/source/${item.chunk}`, target: '_blank', rel: 'noopener' }, 'Open the source pages');
     card.append(
-      h('div', { class: 'rv-head' }, h('label', { class: 'row', style: 'margin:0;font-weight:600' }, pick, 'Save'),
-        chip(item.label), item.duplicate ? chip('Already in the bank', 'warn') : null,
-        item.has_figure ? chip('Has a figure' + (item.figure_note ? ': ' + item.figure_note : ''), 'warn') : null,
-        item.difficulty_ai ? chip('Gemini level', 'ai') : null, h('span', { class: 'small' }, source)),
-      h('div', { class: 'rv-grid' }, field('Topic', topic), field('Type', qtype), field('Difficulty', diff)),
-      field('Question', text), optBox,
-      h('div', { class: 'grid2' }, h('div', {}, field('Correct answer', answer), answerHint), field('Solution', solution)),
-      preview, err);
-    if (item.has_figure) card.append(h('p', { class: 'hint' }, 'This question depends on a figure. Paper Desk cannot store figures yet, so check that the text still makes sense without it, or skip the question.'));
+      h('div', { class: 'rv-head' }, inGroup ? h('strong', {}, 'Question ' + inGroup) : h('label', { class: 'row', style: 'margin:0;font-weight:600' }, pick, 'Save'),
+        inGroup ? null : chip(item.label), item.duplicate ? chip('Already in the bank', 'warn') : null,
+        item.has_figure ? chip('Needs a figure' + (item.figure_note ? ': ' + item.figure_note : ''), 'warn') : null,
+        item.difficulty_ai ? chip('Gemini level', 'ai') : null, inGroup ? null : h('span', { class: 'small' }, source)),
+      h('div', { class: 'rv-grid' }, inGroup ? null : field('Topic', topic), field('Type', qtype), field('Difficulty', diff)),
+      field('Question', text), mx.el, optBox,
+      h('div', { class: 'grid2' }, h('div', {}, field('Correct answer', answer), answerNote), field('Solution', solution)),
+      fig ? fig.el : null, preview, err);
+    if (item.has_figure && !inGroup) card.append(h('p', { class: 'hint' }, 'Gemini says this question needs a figure. Attach a picture of it above, or skip the question.'));
     return {
-      id: item.id, el: card, selected: () => pick.checked, setError: (m) => { err.textContent = m; card.classList.toggle('bad', !!m); },
+      id: item.id, el: card, selected: () => (pick ? pick.checked : true), setError: (m) => { err.textContent = m; card.classList.toggle('bad', !!m); },
       get: () => ({ id: item.id, topic_id: Number(topic.value) || null, qtype: qtype.value, difficulty: Number(diff.value),
         difficulty_ai: item.difficulty_ai && Number(diff.value) === item.difficulty, text: text.value,
-        options: opts.map((o) => o.value), answer: answer.value, solution: solution.value }),
+        options: opts.map((o) => o.value), left: qtype.value === 'matrix' ? mx.left() : [], right: qtype.value === 'matrix' ? mx.right() : [],
+        answer: answer.value, solution: solution.value, figure_id: fig ? fig.get() : null }),
       remove: () => { card.remove(); const i = cards.findIndex((c) => c.id === item.id); if (i >= 0) cards.splice(i, 1); },
+    };
+  }
+
+  // Questions that share a paragraph are reviewed as one block and saved all together or not at all.
+  function groupCard(items) {
+    const first = items[0];
+    const topic = h('select', { 'aria-label': 'Topic', value: (items.find((i) => i.topic_id) || {}).topic_id || '' }, h('option', { value: '' }, 'Choose a topic'),
+      ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+    const text = h('textarea', { 'aria-label': 'Paragraph', value: first.passage, style: 'min-height:8rem' });
+    const preview = h('div', { class: 'preview' });
+    let timer;
+    const paint = () => put(preview, text.value ? passageNode(text.value, null) : null);
+    text.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(paint, 250); });
+    paint();
+    const fig = figureControl(ws, first.figure_id, (figureId) => api('POST', `/api/imports/${d.id}/figure`, { id: first.id, figure_id: figureId }));
+    const members = items.map((it, i) => reviewCard(it, i + 1));
+    const pick = h('input', { type: 'checkbox', 'aria-label': 'Save this paragraph', checked: !!topic.value && items.length <= 6 && items.every((i) => !!i.answer) });
+    const err = h('div', { class: 'error', role: 'alert' });
+    const card = h('article', { class: 'rv group' },
+      h('div', { class: 'rv-head' }, h('label', { class: 'row', style: 'margin:0;font-weight:600' }, pick, 'Save paragraph'),
+        chip(first.label), chip('Paragraph with ' + items.length + ' question' + (items.length === 1 ? '' : 's')),
+        first.has_figure ? chip('Needs a figure' + (first.figure_note ? ': ' + first.figure_note : ''), 'warn') : null),
+      field('Topic', topic), field('Paragraph', text), fig.el, preview, err,
+      h('div', { class: 'subs' }, members.map((m) => m.el)));
+    return {
+      id: first.id, ids: items.map((i) => i.id), isGroup: true, el: card, selected: () => pick.checked,
+      setError: (m) => { err.textContent = m; card.classList.toggle('bad', !!m); },
+      get: () => ({ topic_id: Number(topic.value) || null, text: text.value, figure_id: fig.get(),
+        items: members.map((m) => Object.assign(m.get(), { topic_id: Number(topic.value) || null })) }),
+      remove: () => { card.remove(); const i = cards.findIndex((c) => c.id === first.id); if (i >= 0) cards.splice(i, 1); },
     };
   }
 
@@ -588,13 +788,17 @@ async function tabReview(ws, body, batchId) {
   const saveBtn = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
     const chosen = cards.filter((c) => c.selected());
     saveBtn.disabled = true;
-    const res = await attempt(() => api('POST', `/api/imports/${d.id}/save`, { items: chosen.map((c) => c.get()) }));
+    const res = await attempt(() => api('POST', `/api/imports/${d.id}/save`, {
+      items: chosen.filter((c) => !c.isGroup).map((c) => c.get()), groups: chosen.filter((c) => c.isGroup).map((c) => c.get()) }));
     if (!res) return count();
     let ok = 0, bad = 0;
-    res.results.forEach((r) => {
-      const c = cards.find((x) => x.id === r.id);
-      if (!c) return;
-      if (r.ok) { ok += 1; d.saved += 1; c.remove(); } else { bad += 1; c.setError(r.error); }
+    const byId = new Map(res.results.map((r) => [r.id, r]));
+    chosen.forEach((c) => {
+      const ids = c.isGroup ? c.ids : [c.id];
+      const rs = ids.map((i) => byId.get(i)).filter(Boolean);
+      if (!rs.length) return;
+      const failed = rs.find((r) => !r.ok);
+      if (!failed) { ok += ids.length; d.saved += ids.length; c.remove(); } else { bad += 1; c.setError(failed.error); }
     });
     await refreshWorkspaces();
     toast(`Saved ${ok} question${ok === 1 ? '' : 's'}.` + (bad ? ` ${bad} need attention, see the red notes.` : ''), bad > 0 && !ok);
@@ -603,11 +807,20 @@ async function tabReview(ws, body, batchId) {
   const skipBtn = h('button', { class: 'btn', type: 'button', onclick: async () => {
     const chosen = cards.filter((c) => c.selected());
     if (!chosen.length || !confirm(`Skip ${chosen.length} question${chosen.length === 1 ? '' : 's'}? They will not be saved.`)) return;
-    if (await attempt(() => api('POST', `/api/imports/${d.id}/skip`, { ids: chosen.map((c) => c.id) }))) { chosen.forEach((c) => c.remove()); count(); }
+    if (await attempt(() => api('POST', `/api/imports/${d.id}/skip`, { ids: chosen.flatMap((c) => (c.isGroup ? c.ids : [c.id])) }))) { chosen.forEach((c) => c.remove()); count(); }
   } }, 'Skip selected');
   const setAll = (on) => { cards.forEach((c) => { c.el.querySelector('input[type=checkbox]').checked = on; }); count(); };
 
-  d.items.forEach((item) => { const c = reviewCard(item); cards.push(c); list.append(c.el); });
+  const seenGroups = new Set();
+  d.items.forEach((item) => {
+    let c;
+    if (item.passage_key) {
+      if (seenGroups.has(item.passage_key)) return;
+      seenGroups.add(item.passage_key);
+      c = groupCard(d.items.filter((i) => i.passage_key === item.passage_key));
+    } else c = reviewCard(item);
+    cards.push(c); list.append(c.el);
+  });
   list.addEventListener('change', count);
 
   body.append(
@@ -650,12 +863,13 @@ async function tabGenerate(ws, body) {
     const ty = byTopic[t.id] || {};
     const has = Object.values(ty).some((x) => x.fresh + x.used > 0);
     const s = (k) => (ty[k] ? ty[k].fresh : 0);
+    const extras = (s('matrix') ? `, ${s('matrix')} matrix` : '') + (s('comprehension') ? `, ${s('comprehension')} paragraph${s('comprehension') === 1 ? '' : 's'}` : '');
     const cb = h('input', { type: 'checkbox', disabled: !has, onchange: () => { paintPriorities(); updateAvail(); } });
     picks.set(t.id, cb);
     return h('label', { class: 'topic-pick' + (has ? '' : ' off') }, cb, h('span', { class: 'grow' },
       h('strong', {}, t.name),
       h('div', { class: 'small muted' }, has
-        ? `${s('mcq_single')} single, ${s('mcq_multi')} multiple, ${s('numerical')} numerical fresh`
+        ? `${s('mcq_single')} single, ${s('mcq_multi')} multiple, ${s('numerical')} numerical${extras} fresh`
         : 'no questions yet')));
   }));
 
@@ -712,13 +926,13 @@ async function tabGenerate(ws, body) {
       const totalCell = h('span', { class: 'diff-total' }, start.reduce((a, b) => a + b, 0));
       rows.push({ nums, totalCell });
       tbody.append(h('tr', {}, h('td', {}, h('strong', {}, sec.name)),
-        h('td', { class: 'small muted' }, QTYPE[sec.qtype]),
+        h('td', { class: 'small muted' }, SECTION_TYPE[sec.qtype]),
         nums.map((n) => h('td', {}, n)), h('td', {}, totalCell),
         h('td', { class: 'small muted' }, marksLine(sec))));
     });
     rowsBox.replaceChildren(h('div', { style: 'overflow-x:auto' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Section', 'Type', 'Easy', 'Medium', 'Hard', 'Total', 'Marking'].map((x) => h('th', {}, x)))),
-      tbody)), h('p', { class: 'hint' }, 'The paper takes exactly these numbers when the bank has them.'));
+      tbody)), h('p', { class: 'hint' }, 'The paper takes exactly these numbers when the bank has them.' + (spec().sections.some((x) => x.qtype === 'comprehension') ? ' In a paragraph section the numbers count paragraphs, and each paragraph brings all of its questions.' : '')));
     updateAvail();
   }
 
@@ -739,7 +953,8 @@ async function tabGenerate(ws, body) {
       const cap = chosen.reduce((s, tid) => s + total(tid, sec.qtype), 0);
       const levelCap = [1, 2, 3].map((lv) => chosen.reduce((s, tid) => s + levelTotal(tid, sec.qtype, lv), 0));
       const short = [1, 2, 3].filter((lv) => counts[lv - 1] > levelCap[lv - 1]);
-      let line = `${sec.name}: ${want} wanted, ${cap} available`;
+      const unit = sec.qtype === 'comprehension' ? ' paragraph' + (want === 1 ? '' : 's') : '';
+      let line = `${sec.name}: ${want}${unit} wanted, ${cap} available`;
       if (want > cap) line += ' \u2014 the paper will be short';
       else if (short.length) line += ` \u2014 not enough ${short.map((lv) => LEVEL[lv].toLowerCase()).join(' or ')} questions`;
       return h('div', { class: short.length || want > cap ? 'bad' : '' }, line + '.');
@@ -811,27 +1026,43 @@ async function viewPaper(id) {
   const answersBox = h('input', { type: 'checkbox', checked: state.showAnswers, onchange: (e) => { state.showAnswers = e.target.checked; paintAnswers(); } });
   const sheet = h('div', { class: 'sheet' });
   let n = 0;
+  function itemNode(it, number, withReplace) {
+    const letters = new Set(it.answer.split(','));
+    const ans = h('div', { class: 'answer-line ans', hidden: true }, 'Answer: ' + it.answer);
+    return h('div', { class: 'pq' }, h('div', { class: 'pq-no' }, number + '.'),
+      h('div', { class: 'pq-body' },
+        h('div', { class: 'q-meta' }, chip(it.topic), chip(LEVEL[it.difficulty]), it.part === 'next' ? chip('repeat: topic round restarted', 'set_aside') : null),
+        mathText(it.text, 'div', 'q-text'),
+        it.qtype === 'matrix' ? matrixNode(it.left, it.right) : null,
+        it.figure_id ? h('img', { class: 'fig', src: '/api/figures/' + it.figure_id, alt: 'Figure for question ' + number }) : null,
+        it.qtype === 'numerical' || it.qtype === 'matrix' ? null : h('ul', { class: 'opts' }, it.options.map((o, i) =>
+          h('li', { 'data-letter': 'ABCD'[i], 'data-correct': letters.has('ABCD'[i]) ? '1' : '' }, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span')))),
+        ans, withReplace ? replaceTools(it, 'Replace this question') : null));
+  }
+  function replaceTools(it, label) {
+    if (!draft) return null;
+    return h('div', { class: 'pq-tools' }, h('button', { class: 'btn small', type: 'button', onclick: async () => {
+      const r = await attempt(() => api('POST', `/api/papers/${id}/replace`, { item_id: it.item_id }));
+      if (!r) return;
+      toast('Replaced. The old ' + (it.passage_id ? 'paragraph' : 'question') + ' is set aside' + (r.topic_changed ? ', and the new one comes from another selected topic.' : '.'));
+      viewPaper(id);
+    } }, label));
+  }
   p.sections.forEach((sec) => {
     if (!sec.items.length) return;
-    sheet.append(h('div', { class: 'sec-head' }, h('h2', {}, sec.name + ' (' + QTYPE[sec.qtype] + ')'),
+    sheet.append(h('div', { class: 'sec-head' }, h('h2', {}, sec.name + ' (' + SECTION_TYPE[sec.qtype] + ')'),
       h('div', { class: 'small muted' }, marksLine(sec))));
+    let group = null, groupId = null;
     sec.items.forEach((it) => {
       n += 1;
-      const letters = new Set(it.answer.split(','));
-      const ans = h('div', { class: 'answer-line ans', hidden: true }, 'Answer: ' + it.answer);
-      sheet.append(h('div', { class: 'pq' }, h('div', { class: 'pq-no' }, n + '.'),
-        h('div', { class: 'pq-body' },
-          h('div', { class: 'q-meta' }, chip(it.topic), chip(LEVEL[it.difficulty]), it.part === 'next' ? chip('repeat: topic round restarted', 'set_aside') : null),
-          mathText(it.text, 'div', 'q-text'),
-          it.qtype === 'numerical' ? null : h('ul', { class: 'opts' }, it.options.map((o, i) =>
-            h('li', { 'data-letter': 'ABCD'[i], 'data-correct': letters.has('ABCD'[i]) ? '1' : '' }, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span')))),
-          ans,
-          draft ? h('div', { class: 'pq-tools' }, h('button', { class: 'btn small', type: 'button', onclick: async () => {
-            const r = await attempt(() => api('POST', `/api/papers/${id}/replace`, { item_id: it.item_id }));
-            if (!r) return;
-            toast('Replaced. The old question is set aside' + (r.topic_changed ? ', and the new one comes from another selected topic.' : '.'));
-            viewPaper(id);
-          } }, 'Replace this question')) : null)));
+      if (!it.passage_id) { group = null; groupId = null; sheet.append(itemNode(it, n, true)); return; }
+      if (groupId !== it.passage_id) {
+        const ps = sec.passages[String(it.passage_id)];
+        groupId = it.passage_id;
+        group = h('div', { class: 'pgroup' }, passageNode(ps.text, ps.figure_id), replaceTools(it, 'Replace this paragraph'));
+        sheet.append(group);
+      }
+      group.append(itemNode(it, n, false));
     });
   });
   function paintAnswers() {
@@ -954,7 +1185,7 @@ function adminFormats(d, body) {
   h('div', { class: 'stack' }, state.templates.map((t) => h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('h2', {}, t.name),
     h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => formatEditor(t) }, 'Edit'),
       h('button', { class: 'btn small danger', type: 'button', onclick: () => confirm('Delete this format? Existing papers keep their layout.') && attempt(() => api('DELETE', '/api/admin/templates/' + t.id)).then(async () => { await loadMeta(); render(); }) }, 'Delete'))),
-  h('ul', {}, t.spec.sections.map((s) => h('li', {}, `${s.name}: ${s.count} ${QTYPE[s.qtype].toLowerCase()}, ${marksLine(s)}.`)))))));
+  h('ul', {}, t.spec.sections.map((s) => h('li', {}, `${s.name}: ${s.count} ${s.qtype === 'comprehension' ? 'paragraph' + (s.count === 1 ? '' : 's') + ', each with its own questions' : QTYPE[s.qtype].toLowerCase()}, ${marksLine(s)}.`)))))));
 }
 
 function formatEditor(tpl) {
@@ -966,12 +1197,12 @@ function formatEditor(tpl) {
   function addRow(s) {
     const r = {
       name: h('input', { type: 'text', value: s.name, 'aria-label': 'Section name' }),
-      qtype: h('select', { value: s.qtype, 'aria-label': 'Type' }, Object.entries(QTYPE).map(([k, l]) => h('option', { value: k }, l))),
+      qtype: h('select', { value: s.qtype, 'aria-label': 'Type' }, Object.entries(SECTION_TYPE).map(([k, l]) => h('option', { value: k }, l))),
       count: h('input', { type: 'number', min: 0, value: s.count }), marks: h('input', { type: 'number', min: 0, step: 'any', value: s.marks }),
       negative: h('input', { type: 'number', min: 0, step: 'any', value: s.negative }), partial: h('input', { type: 'checkbox', checked: s.partial }),
       instructions: h('input', { type: 'text', value: s.instructions || '' }),
     };
-    const box = h('div', { class: 'card', style: 'padding:.8rem' }, h('div', { class: 'grid4' }, field('Section name', r.name), field('Type', r.qtype), field('Questions', r.count), field('Marks each', r.marks)),
+    const box = h('div', { class: 'card', style: 'padding:.8rem' }, h('div', { class: 'grid4' }, field('Section name', r.name), field('Type', r.qtype), field('How many', r.count), field('Marks each', r.marks)),
       h('div', { class: 'grid4' }, field('Minus marks', r.negative), h('div', { class: 'field' }, h('label', {}, 'Partial marking'), h('label', { style: 'font-weight:400;display:flex;gap:.4rem' }, r.partial, 'Allowed')), field('Instructions', r.instructions),
         h('div', { class: 'field' }, h('label', {}, '\u00a0'), h('button', { class: 'btn small danger', type: 'button', onclick: () => { rows.removeChild(box); box._r = null; } }, 'Remove section'))));
     box._r = r; rows.append(box);
@@ -987,6 +1218,7 @@ function formatEditor(tpl) {
       dlg.close(); toast('Format saved.'); await loadMeta(); render();
     } catch (e) { err.textContent = e.message; }
   } }, field('Format name', name),
+  h('p', { class: 'hint' }, 'For a paragraph section, "How many" counts paragraphs. Each paragraph brings all of its questions, and the marks apply to every one of them.'),
   h('div', {}, h('label', {}, 'Difficulty mix (share of questions)'), h('div', { class: 'grid4' }, field('Easy %', mix[0]), field('Medium %', mix[1]), field('Hard %', mix[2]))),
   rows, h('button', { class: 'btn small', type: 'button', onclick: () => addRow({ name: 'New section', qtype: 'mcq_single', count: 5, marks: 4, negative: 1, partial: false, instructions: '' }) }, 'Add a section'),
   err, h('button', { class: 'btn primary', type: 'submit' }, 'Save format'));
