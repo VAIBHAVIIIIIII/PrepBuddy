@@ -1208,7 +1208,7 @@ CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 UPLOAD_USAGE = {"ai_drafts", "ai_reads", "topic_sorts"}  # routes that call Gemini share the upload limit
-SHELL_FILES = ("index.html", "app.js", "common.js", "style.css", "icon.svg", "manifest.webmanifest",
+SHELL_FILES = ("index.html", "app.js", "common.js", "style.css", "icon.svg", "mosaic.svg", "manifest.webmanifest",
                "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png")
 
 

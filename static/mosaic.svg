@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -4 400 244" role="img" aria-label="">
+  <!-- Bauhaus mosaic: 50px tiles. Teal #12756A, orange #F47B20, mustard #F5A623, navy #1E2742 -->
+  <g fill="#1e2742">
+    <circle cx="20" cy="70" r="3"/><circle cx="32" cy="70" r="3"/><circle cx="44" cy="70" r="3"/>
+    <circle cx="20" cy="82" r="3"/><circle cx="32" cy="82" r="3"/><circle cx="44" cy="82" r="3"/>
+  </g>
+  <!-- row 0 -->
+  <path d="M200 50 A50 50 0 0 1 250 0 L250 50 Z" fill="#1e2742"/>
+  <path d="M250 0 Q300 0 300 50 Q250 50 250 0 Z" fill="#1e2742"/>
+  <path d="M320 50 Q320 10 360 10 Q360 50 320 50 Z" fill="#f5a623"/>
+  <!-- row 1 -->
+  <rect x="100" y="50" width="50" height="50" fill="#1e2742"/>
+  <circle cx="125" cy="75" r="16" fill="#f5a623"/>
+  <rect x="150" y="50" width="50" height="50" fill="#f5a623"/>
+  <path d="M150 100 A50 50 0 0 1 200 50 L200 100 Z" fill="#12756a"/>
+  <path d="M200 50 L250 50 L200 100 Z" fill="#12756a"/>
+  <path d="M250 50 L250 100 L200 100 Z" fill="#f47b20"/>
+  <path d="M250 50 L300 50 L300 100 Z" fill="#f47b20"/>
+  <path d="M300 100 Q300 50 350 50 Q350 100 300 100 Z" fill="#12756a"/>
+  <!-- row 2 -->
+  <path d="M50 100 L100 100 L100 150 A50 50 0 0 1 50 100 Z" fill="#f5a623"/>
+  <rect x="100" y="100" width="50" height="50" fill="#12756a"/>
+  <path d="M100 150 L150 100 L150 150 Z" fill="#f5a623"/>
+  <rect x="150" y="100" width="50" height="50" fill="#ffffff" stroke="#1e2742" stroke-width="0"/>
+  <path d="M150 100 h50 v50 h-50 Z M175 112 a13 13 0 1 0 0.01 0 Z" fill="#1e2742" fill-rule="evenodd"/>
+  <rect x="200" y="100" width="50" height="50" fill="#f47b20"/>
+  <path d="M200 100 A50 50 0 0 1 250 150 L200 150 Z" fill="#1e2742"/>
+  <path d="M250 100 Q300 100 300 150 Q250 150 250 100 Z" fill="#f5a623"/>
+  <rect x="318" y="100" width="12" height="4" fill="#1e2742"/>
+  <path d="M308 104 h32 l-6 22 h-20 Z" fill="#f47b20"/>
+  <rect x="322" y="126" width="4" height="28" fill="#1e2742"/>
+  <rect x="310" y="152" width="28" height="4" rx="2" fill="#1e2742"/>
+  <!-- row 3 -->
+  <path d="M50 150 L100 150 L75 200 Z" fill="#12756a"/>
+  <path d="M50 150 L50 200 L75 200 Z" fill="#1e2742"/>
+  <rect x="100" y="150" width="50" height="50" fill="#f47b20"/>
+  <circle cx="125" cy="175" r="18" fill="#1e2742"/>
+  <circle cx="125" cy="175" r="10" fill="#ffffff"/>
+  <circle cx="125" cy="175" r="5" fill="#1e2742"/>
+  <path d="M150 150 Q200 150 200 200 Q150 200 150 150 Z" fill="#f5a623"/>
+  <rect x="200" y="150" width="50" height="50" fill="#1e2742"/>
+  <path d="M250 200 A50 50 0 0 1 300 150 L300 200 Z" fill="#f47b20"/>
+  <!-- loose shapes -->
+  <path d="M260 230 l10 -10 M260 220 l10 10 M265 216 v18 M256 225 h18" stroke="#1e2742" stroke-width="3" stroke-linecap="round"/>
+  <g fill="#12756a"><circle cx="330" cy="225" r="3"/><circle cx="342" cy="225" r="3"/><circle cx="354" cy="225" r="3"/></g>
+</svg>

@@ -4,7 +4,7 @@
 // It never stores API responses: questions, papers, names and notes always come fresh from the server.
 const VERSION = '__SHELL_VERSION__';  // filled in by the server from the shell files' contents
 const CACHE = 'pd-shell-' + VERSION;
-const SHELL = ['/', '/app.js', '/common.js', '/style.css', '/icon.svg', '/manifest.webmanifest',
+const SHELL = ['/', '/app.js', '/common.js', '/style.css', '/icon.svg', '/mosaic.svg', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/apple-touch-icon.png'];
 const SHELL_PATHS = new Set(SHELL);
 

@@ -303,7 +303,11 @@ function viewLogin() {
   h('label', { class: 'check', style: 'margin:.2rem 0 .8rem' }, keep, ' Keep me signed in on this device'),
   h('p', { class: 'hint', style: 'margin-top:-.5rem' }, 'Only on your own phone or computer. You stay signed in for up to 60 days of not using it.'),
   err, h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
-  mount(shell(form));
+  const art = h('div', { class: 'login-art' },
+    h('img', { src: '/mosaic.svg', alt: '', width: '400', height: '244' }),
+    h('div', {}, h('h2', {}, 'Build your papers'),
+      h('p', {}, 'Question banks, exam papers and reminders for your institute, in one place.')));
+  mount(shell(h('div', { class: 'login-wrap' }, art, form)));
   (code && !code.value ? code : user).focus();
 }
 
