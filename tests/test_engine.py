@@ -28,7 +28,7 @@ def make_world(n_per_topic=12):
             engine.add_question(conn, ws, {"topic_id": t, "qtype": "numerical", "difficulty": 1 + i % 3,
                                            "text": f"NUM {t}-{i}", "answer": str(i)})
     conn.commit()
-    tpl = conn.execute("SELECT id FROM templates WHERE name = 'JEE Main style'").fetchone()["id"]
+    tpl = conn.execute("SELECT id FROM templates WHERE name = 'JEE Main'").fetchone()["id"]
     return conn, ws, topics, tpl
 
 

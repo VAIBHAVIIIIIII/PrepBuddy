@@ -24,6 +24,17 @@ import tenancy
 
 EXAMS = ("JEE_MAIN", "JEE_ADV", "MHT_CET", "NEET")
 EXAM_NAMES = {"JEE_MAIN": "JEE Main", "JEE_ADV": "JEE Advanced", "MHT_CET": "MHT CET", "NEET": "NEET"}
+# What an institute buys. Each package fixes its exams; only Full access lets the admin make custom paper patterns.
+ACCESS = {
+    "full": {"name": "Full access", "exams": None, "custom_patterns": True,
+             "note": "Every exam you tick, plus custom paper patterns."},
+    "jee": {"name": "JEE (Main + Advanced)", "exams": ["JEE_ADV", "JEE_MAIN"], "custom_patterns": False,
+            "note": "JEE Main and JEE Advanced patterns only."},
+    "mht_cet": {"name": "MHT CET", "exams": ["MHT_CET"], "custom_patterns": False,
+                "note": "The MHT CET (standard) pattern only."},
+    "neet": {"name": "NEET", "exams": ["NEET"], "custom_patterns": False,
+             "note": "The NEET pattern only."},
+}
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving, so a fixed offset is exact
 RENEWAL_NOTICE_DAYS = 30
 DEFAULT_READ_ONLY_DAYS = 7
@@ -41,6 +52,7 @@ CREATE TABLE IF NOT EXISTS institutes (
 CREATE TABLE IF NOT EXISTS licences (
     institute_id INTEGER PRIMARY KEY REFERENCES institutes(id) ON DELETE CASCADE,
     plan TEXT NOT NULL DEFAULT 'yearly',
+    access TEXT NOT NULL DEFAULT 'full',
     valid_until TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
     grace_full_days INTEGER NOT NULL DEFAULT 0,
@@ -100,7 +112,27 @@ def connect():
 
 def init(conn):
     conn.executescript(SCHEMA)
+    if "access" not in {r[1] for r in conn.execute("PRAGMA table_info(licences)")}:
+        # licences from before packages keep everything they had: Full access
+        conn.execute("ALTER TABLE licences ADD COLUMN access TEXT NOT NULL DEFAULT 'full'")
     conn.commit()
+
+
+def clean_access(access):
+    access = str(access or "full").strip().lower()
+    if access not in ACCESS:
+        raise ControlError("The package is one of: " + ", ".join(a["name"] for a in ACCESS.values()) + ".")
+    return access
+
+
+def exams_for(access, exams):
+    """The exams a package gets: fixed for JEE, MHT CET and NEET, the ticked ones (or all) for Full access."""
+    fixed = ACCESS[access]["exams"]
+    if fixed:
+        return list(fixed)
+    if not exams:
+        return list(EXAMS)
+    return clean_exams(exams)
 
 
 def today_ist():
@@ -136,9 +168,13 @@ def licence_state(lic, today=None):
     else:
         state = "locked"
     days_left = (valid_until - today).days
+    access = lic["access"] if "access" in _keys(lic) and lic["access"] in ACCESS else "full"
     return {
         "state": state,
         "plan": lic["plan"],
+        "access": access,
+        "access_name": ACCESS[access]["name"],
+        "custom_patterns": ACCESS[access]["custom_patterns"],
         "exams": list(lic["exams"]) if "exams" in _keys(lic) else [],
         "valid_until": valid_until.isoformat(),
         "full_access_until": full_end.isoformat(),
@@ -159,7 +195,7 @@ def institute(conn, slug, today=None):
     if not tenancy.valid_slug(slug):
         return None
     row = conn.execute(
-        "SELECT i.id, i.slug, i.name, i.contact, i.created_at, l.plan, l.valid_until, l.status, l.grace_full_days, "
+        "SELECT i.id, i.slug, i.name, i.contact, i.created_at, l.plan, l.access, l.valid_until, l.status, l.grace_full_days, "
         "l.read_only_days, l.retention_days FROM institutes i JOIN licences l ON l.institute_id = i.id WHERE i.slug = ?",
         (slug,)).fetchone()
     if not row:
@@ -168,7 +204,7 @@ def institute(conn, slug, today=None):
     lic["exams"] = exams_of(conn, row["id"])
     return {"id": row["id"], "slug": row["slug"], "name": row["name"], "contact": row["contact"],
             "created_at": row["created_at"], "licence": licence_state(lic, today),
-            "settings": {k: row[k] for k in ("plan", "valid_until", "status", "grace_full_days", "read_only_days", "retention_days")}}
+            "settings": {k: row[k] for k in ("plan", "access", "valid_until", "status", "grace_full_days", "read_only_days", "retention_days")}}
 
 
 def exams_of(conn, institute_id):
@@ -194,22 +230,23 @@ def _log(conn, institute_id, actor, action, detail):
                  (institute_id, time.time(), actor, action, json.dumps(detail, sort_keys=True)))
 
 
-def add_institute(conn, slug, name, valid_until, exams, plan="yearly", actor="system", contact=""):
+def add_institute(conn, slug, name, valid_until, exams, plan="yearly", actor="system", contact="", access="full"):
     """Record a new institute and its licence (the caller creates the database file)."""
     if not tenancy.valid_slug(slug):
         raise ControlError("Institute codes use 2 to 32 lower-case letters, digits or dashes, and some words are reserved.")
     name = str(name or "").strip()
     if not name:
         raise ControlError("Give the institute a name.")
-    exams = clean_exams(exams)
+    access = clean_access(access)
+    exams = exams_for(access, exams)
     valid_until = _date(valid_until).isoformat()
     if conn.execute("SELECT 1 FROM institutes WHERE slug = ?", (slug,)).fetchone():
         raise ControlError("That institute code is taken.")
     iid = conn.execute("INSERT INTO institutes (slug, name, contact) VALUES (?, ?, ?)", (slug, name, str(contact or "")[:200])).lastrowid
-    conn.execute("INSERT INTO licences (institute_id, plan, valid_until, read_only_days, retention_days) VALUES (?, ?, ?, ?, ?)",
-                 (iid, str(plan or "yearly")[:40], valid_until, DEFAULT_READ_ONLY_DAYS, DEFAULT_RETENTION_DAYS))
+    conn.execute("INSERT INTO licences (institute_id, plan, access, valid_until, read_only_days, retention_days) VALUES (?, ?, ?, ?, ?, ?)",
+                 (iid, str(plan or "yearly")[:40], access, valid_until, DEFAULT_READ_ONLY_DAYS, DEFAULT_RETENTION_DAYS))
     conn.executemany("INSERT INTO entitlements (institute_id, exam) VALUES (?, ?)", [(iid, e) for e in exams])
-    _log(conn, iid, actor, "create", {"valid_until": valid_until, "exams": exams, "plan": plan})
+    _log(conn, iid, actor, "create", {"valid_until": valid_until, "exams": exams, "plan": plan, "access": access})
     return iid
 
 
@@ -221,9 +258,18 @@ def _iid(conn, slug):
 
 
 def update_licence(conn, slug, changes, actor="system"):
-    """Change any of plan, valid_until, status, grace_full_days, read_only_days, retention_days, exams, name."""
+    """Change any of plan, access, valid_until, status, grace_full_days, read_only_days, retention_days, exams, name.
+    A JEE, MHT CET or NEET package always has that package's exams, whatever exams are sent."""
     iid = _iid(conn, slug)
     sets, args, done = [], [], {}
+    current = conn.execute("SELECT access FROM licences WHERE institute_id = ?", (iid,)).fetchone()["access"]
+    access = clean_access(changes["access"]) if changes.get("access") else current
+    if access != current:
+        sets.append("access = ?")
+        args.append(access)
+        done["access"] = access
+    if ACCESS[access]["exams"] and (access != current or changes.get("exams") is not None):
+        changes = dict(changes, exams=ACCESS[access]["exams"])
     for key in ("plan", "valid_until", "status", "grace_full_days", "read_only_days", "retention_days"):
         if key not in changes or changes[key] is None:
             continue

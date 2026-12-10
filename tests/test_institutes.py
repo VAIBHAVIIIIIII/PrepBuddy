@@ -70,8 +70,8 @@ def seed(slug, mark, valid_until, exams=("JEE_MAIN",)):
             for i in range(6):
                 engine.add_question(conn, ws, {"topic_id": t, "qtype": "numerical", "difficulty": 1 + i % 3,
                                                "text": f"Numeric {mark} {t}-{i}", "answer": str(i)})
-        tpl = conn.execute("SELECT id FROM templates WHERE name = 'JEE Main style'").fetchone()["id"]
-        conn.execute("UPDATE templates SET name = ? WHERE id = ?", (f"JEE Main style {mark}", tpl))
+        tpl = conn.execute("SELECT id FROM templates WHERE name = 'JEE Main'").fetchone()["id"]
+        conn.execute("UPDATE templates SET name = ? WHERE id = ?", (f"JEE Main {mark}", tpl))
         final = engine.generate_paper(conn, ws, tpl, topics, {}, f"Paper {mark} final")
         engine.finalize_paper(conn, final)
         engine.generate_paper(conn, ws, tpl, topics, {}, f"Paper {mark} draft")

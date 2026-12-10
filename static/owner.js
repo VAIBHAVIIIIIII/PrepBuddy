@@ -1,7 +1,7 @@
 'use strict';
 // The platform owner's screens: institutes, licences and usage. Nothing here can reach questions or papers.
 const app = document.getElementById('app');
-const ostate = { owner: null, exams: [], institutes: [], today: '' };
+const ostate = { owner: null, exams: [], access: [], institutes: [], today: '' };
 const STATE_LABEL = { active: 'Active', read_only: 'Read-only', locked: 'Locked' };
 const STATE_CLASS = { active: 'fresh', read_only: 'set_aside', locked: 'warn' };
 
@@ -67,6 +67,22 @@ function viewLogin() {
   user.focus();
 }
 
+// The package decides the exams: JEE, MHT CET and NEET have fixed exams, Full access ticks its own.
+function packagePicker(access, selected) {
+  const exams = examBoxes(selected);
+  const pick = h('select', {}, ostate.access.map((a) => h('option', { value: a.code }, a.name)));
+  pick.value = access || 'full';
+  const note = h('p', { class: 'hint' });
+  const sync = () => {
+    const a = ostate.access.find((x) => x.code === pick.value) || {};
+    note.textContent = a.note || '';
+    exams.lock(a.exams);
+  };
+  pick.addEventListener('change', sync);
+  sync();
+  return { pick, note, exams, value: () => pick.value };
+}
+
 function examBoxes(selected) {
   const boxes = ostate.exams.map((e) => {
     const box = h('input', { type: 'checkbox', value: e.code });
@@ -77,6 +93,11 @@ function examBoxes(selected) {
   return {
     el: h('div', { class: 'row' }, boxes.map((b) => b.el), full),
     value: () => boxes.filter((b) => b.box.checked).map((b) => b.code),
+    // a fixed package ticks its exams and locks the boxes; null unlocks them
+    lock: (fixed) => {
+      boxes.forEach((b) => { if (fixed) b.box.checked = fixed.includes(b.code); b.box.disabled = !!fixed; });
+      full.disabled = !!fixed;
+    },
   };
 }
 
@@ -94,7 +115,8 @@ function addDialog() {
   const contact = h('input', { type: 'text', placeholder: 'Phone or email of the person who pays' });
   const until = h('input', { type: 'date', required: true, value: plusYear(ostate.today) });
   const plan = h('input', { type: 'text', value: 'yearly' });
-  const exams = examBoxes(['JEE_MAIN']);
+  const pkg = packagePicker('full', ostate.exams.map((e) => e.code));
+  const exams = pkg.exams;
   const adminUser = h('input', { type: 'text', value: 'admin', autocapitalize: 'none' });
   const adminPass = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Leave empty to generate one' });
   const err = h('div', { class: 'error', role: 'alert' });
@@ -103,7 +125,7 @@ function addDialog() {
     err.textContent = '';
     try {
       const res = await api('POST', '/api/owner/institutes', { name: name.value, slug: slug.value, contact: contact.value,
-        valid_until: until.value, plan: plan.value, exams: exams.value(), admin_username: adminUser.value, admin_password: adminPass.value });
+        valid_until: until.value, plan: plan.value, access: pkg.value(), exams: exams.value(), admin_username: adminUser.value, admin_password: adminPass.value });
       dlg.close();
       await load();
       openDialog('Institute created', h('div', {},
@@ -115,8 +137,8 @@ function addDialog() {
     } catch (e) { err.textContent = e.message; }
   } },
   h('div', { class: 'grid2' }, field('Institute name', name), field('Institute code', slug, 'Lower-case letters, digits and dashes. Also its subdomain.')),
-  h('div', { class: 'grid2' }, field('Valid until (last paid day)', until), field('Plan', plan)),
-  field('Exams', exams.el), field('Contact', contact),
+  h('div', { class: 'grid2' }, field('Valid until (last paid day)', until), field('Billing', plan, 'For example yearly.')),
+  field('Package', pkg.pick), pkg.note, field('Exams', exams.el), field('Contact', contact),
   h('div', { class: 'grid2' }, field('First admin username', adminUser), field('First admin password', adminPass)),
   err, h('button', { class: 'btn primary', type: 'submit' }, 'Create institute')));
   name.focus();
@@ -131,7 +153,8 @@ function licenceDialog(inst) {
   status.value = st.status;
   const num = (v) => h('input', { type: 'number', min: 0, max: 3650, value: String(v) });
   const grace = num(st.grace_full_days); const ro = num(st.read_only_days); const keep = num(st.retention_days);
-  const exams = examBoxes(inst.licence.exams);
+  const pkg = packagePicker(inst.licence.access, inst.licence.exams);
+  const exams = pkg.exams;
   const err = h('div', { class: 'error', role: 'alert' });
   const history = h('div', { class: 'small muted' }, 'Loading history...');
   const dlg = openDialog(inst.name, h('div', {},
@@ -143,13 +166,13 @@ function licenceDialog(inst) {
       err.textContent = '';
       try {
         await api('PUT', `/api/owner/institutes/${inst.slug}/licence`, { name: name.value, valid_until: until.value, plan: plan.value,
-          status: status.value, grace_full_days: grace.value, read_only_days: ro.value, retention_days: keep.value, exams: exams.value() });
+          status: status.value, grace_full_days: grace.value, read_only_days: ro.value, retention_days: keep.value, access: pkg.value(), exams: exams.value() });
         dlg.close(); toast('Licence saved.'); load();
       } catch (e) { err.textContent = e.message; }
     } },
-    h('div', { class: 'grid2' }, field('Name', name), field('Plan', plan)),
+    h('div', { class: 'grid2' }, field('Name', name), field('Billing', plan)),
     h('div', { class: 'grid2' }, field('Valid until (last paid day)', until), field('Status', status)),
-    field('Exams', exams.el),
+    field('Package', pkg.pick), pkg.note, field('Exams', exams.el),
     h('div', { class: 'grid2' }, field('Full-access grace days after expiry', grace, 'Default 0.'),
       field('Read-only days after that', ro, 'Default 7.')),
     field('Keep data for (days after read-only ends)', keep, 'Default 90. Nothing is deleted automatically yet.'),
@@ -219,11 +242,11 @@ function viewList() {
     h('p', { class: 'muted' }, `${list.length} institutes: ${count('active')} active, ${count('read_only')} read-only, ${count('locked')} locked. `
       + `Today (IST) is ${ostate.today}. Usage is the last 30 days.`),
     list.length ? h('div', { class: 'card table-wrap', style: 'margin-top:1rem' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Institute', 'Code', 'Exams', 'Valid until', 'State', 'Sign-ins', 'Questions added', 'Papers made', 'Papers final', ''].map((t) => h('th', {}, t)))),
+      h('thead', {}, h('tr', {}, ['Institute', 'Code', 'Package', 'Valid until', 'State', 'Sign-ins', 'Questions added', 'Papers made', 'Papers final', ''].map((t) => h('th', {}, t)))),
       h('tbody', {}, list.map((i) => h('tr', {},
         h('td', {}, h('strong', {}, i.name), i.contact ? h('div', { class: 'small muted' }, i.contact) : null),
         h('td', {}, h('code', {}, i.slug)),
-        h('td', { class: 'small' }, i.licence.exams.length === ostate.exams.length ? 'Full package' : i.licence.exams.join(', ')),
+        h('td', { class: 'small' }, i.licence.access_name, h('div', { class: 'muted' }, i.licence.exams.join(', '))),
         h('td', {}, i.licence.valid_until, h('div', { class: 'small muted' }, i.licence.days_left >= 0 ? `${i.licence.days_left} days left` : `ended ${-i.licence.days_left} days ago`)),
         h('td', {}, h('span', { class: 'chip ' + STATE_CLASS[i.licence.state] }, STATE_LABEL[i.licence.state]),
           i.licence.renewal_banner && i.licence.state === 'active' ? h('div', { class: 'small muted' }, 'Renewal due') : null,
@@ -264,6 +287,7 @@ async function render() {
     const me = await api('GET', '/api/owner/me');
     ostate.owner = me.owner;
     ostate.exams = me.exams;
+    ostate.access = me.access || [];
   } catch (e) { /* show sign-in */ }
   render();
 })();

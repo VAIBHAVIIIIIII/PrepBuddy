@@ -100,7 +100,7 @@ class ScaleTests(unittest.TestCase):
         started = time.perf_counter()
         topics = engine.bank_stats(rec, w["ws"])
         self.assertEqual(len(topics), 30)
-        tpl = self.conn.execute("SELECT id FROM templates WHERE name = 'JEE Main style'").fetchone()[0]
+        tpl = self.conn.execute("SELECT id FROM templates WHERE name = 'JEE Main'").fetchone()[0]
         pid = engine.generate_paper(rec, w["ws"], tpl, w["topics"], {}, "Big paper", seed=3)
         engine.finalize_paper(rec, pid)
         took = time.perf_counter() - started

@@ -31,6 +31,7 @@ import figures
 import imports
 import library
 import notify
+import patterns
 import printing
 import ratelimit
 import syllabus
@@ -127,6 +128,7 @@ def workspace_counts(conn, ws_id):
 def workspace_json(conn, w, with_topics):
     out = {"id": w["id"], "subject_id": w["subject_id"], "subject": w["subject_name"], "batch_id": w["batch_id"],
            "batch": w["batch_name"], "teacher_id": w["teacher_id"], "teacher": w["teacher_name"],
+           "subject_key": engine.subject_key(conn, w),
            "counts": workspace_counts(conn, w["id"]),
            "papers": conn.execute("SELECT COUNT(*) FROM papers WHERE workspace_id = ?", (w["id"],)).fetchone()[0]}
     if with_topics:
@@ -153,6 +155,24 @@ WS_SELECT = """SELECT w.*, s.name AS subject_name, b.name AS batch_name, u.name 
 def exams(ctx):
     """The exams the institute has now (its entitlements)."""
     return list(ctx.institute["licence"]["exams"]) if ctx.institute else []
+
+
+def custom_patterns(ctx):
+    """Only a Full-access institute makes its own paper patterns."""
+    return bool(ctx.institute) and bool(ctx.institute["licence"].get("custom_patterns", True))
+
+
+def need_custom_patterns(ctx):
+    if not custom_patterns(ctx):
+        raise ApiError(403, "Your institute's package comes with its exams' patterns. Custom patterns are part of "
+                            "Full access: ask the platform owner to upgrade.")
+
+
+def pattern_row(ctx, tid):
+    row = ctx.conn.execute("SELECT id, name, spec FROM templates WHERE id = ?", (int(tid),)).fetchone()
+    if not row:
+        raise ApiError(404, "No such format.")
+    return row, json.loads(row["spec"])
 
 
 def own_workspace(ctx, ws_id):
@@ -288,8 +308,11 @@ def licence_json(inst):
     if not inst:
         return None
     lic = inst["licence"]
-    return {k: lic[k] for k in ("state", "plan", "exams", "valid_until", "read_only_until", "delete_after",
-                                "days_left", "renewal_banner")}
+    out = {k: lic[k] for k in ("state", "plan", "exams", "valid_until", "read_only_until", "delete_after",
+                               "days_left", "renewal_banner")}
+    out.update(access=lic.get("access", "full"), access_name=lic.get("access_name", "Full access"),
+               custom_patterns=lic.get("custom_patterns", True))
+    return out
 
 
 def locked_message(inst):
@@ -408,8 +431,16 @@ def api_config(ctx):
 
 @route("GET", r"/api/templates")
 def api_templates(ctx):
+    """The patterns this institute may use: its exams' built-in ones, and its own with Full access."""
     rows = ctx.conn.execute("SELECT id, name, spec FROM templates ORDER BY id").fetchall()
-    return {"templates": [{"id": r["id"], "name": r["name"], "spec": json.loads(r["spec"])} for r in rows]}
+    mine, allowed = exams(ctx), custom_patterns(ctx)
+    out = []
+    for r in rows:
+        spec = json.loads(r["spec"])
+        if patterns.visible(spec, mine, allowed):
+            out.append({"id": r["id"], "name": r["name"], "spec": spec, "builtin": bool(spec.get("builtin"))})
+    out.sort(key=lambda t: (not t["builtin"], t["id"]))
+    return {"templates": out, "custom_patterns": allowed}
 
 
 # ----------------------------------------------------------------------------------------------
@@ -590,6 +621,7 @@ def admin_delete_workspace(ctx, wid):
 
 @route("POST", r"/api/admin/templates", role="admin")
 def admin_add_template(ctx):
+    need_custom_patterns(ctx)
     name, spec = need(ctx.body, "name", "Format name"), validate_spec(ctx.body.get("spec"))
     return {"id": _unique(lambda: ctx.conn.execute("INSERT INTO templates (name, spec) VALUES (?, ?)",
                                                   (name, json.dumps(spec))).lastrowid, "A format with that name exists.")}
@@ -597,6 +629,10 @@ def admin_add_template(ctx):
 
 @route("PUT", r"/api/admin/templates/(\d+)", role="admin")
 def admin_edit_template(ctx, tid):
+    need_custom_patterns(ctx)
+    if pattern_row(ctx, tid)[1].get("builtin"):
+        raise ApiError(400, "Exam patterns are built in and kept up to date for you, so they cannot be changed. "
+                            "Make your own pattern instead.")
     name, spec = need(ctx.body, "name", "Format name"), validate_spec(ctx.body.get("spec"))
     _unique(lambda: ctx.conn.execute("UPDATE templates SET name = ?, spec = ? WHERE id = ?", (name, json.dumps(spec), int(tid))),
             "A format with that name exists.")
@@ -605,6 +641,9 @@ def admin_edit_template(ctx, tid):
 
 @route("DELETE", r"/api/admin/templates/(\d+)", role="admin")
 def admin_delete_template(ctx, tid):
+    need_custom_patterns(ctx)
+    if pattern_row(ctx, tid)[1].get("builtin"):
+        raise ApiError(400, "Exam patterns are built in, so they cannot be deleted.")
     if ctx.conn.execute("SELECT 1 FROM exams WHERE template_id = ?", (int(tid),)).fetchone():
         raise ApiError(400, "An exam uses this format. Delete or change that exam first.")
     ctx.conn.execute("DELETE FROM templates WHERE id = ?", (int(tid),))
@@ -867,7 +906,8 @@ def ws_generate(ctx, ws):
                                     counts, str(b.get("title") or ""), b.get("seed"),
                                     priorities=b.get("priorities"), levels=b.get("levels"),
                                     library_exams=exams(ctx) if b.get("library") else None,
-                                    exam_section_id=b.get("exam_section_id") or None)
+                                    exam_section_id=b.get("exam_section_id") or None,
+                                    layout=b.get("layout"), allowed=lambda spec: patterns.visible(spec, exams(ctx), custom_patterns(ctx)))
     except (TypeError, ValueError):
         raise ApiError(400, "Check the counts and the seed: they must be whole numbers.")
     return {"paper_id": pid}
@@ -1069,7 +1109,8 @@ def owner_institute_json(inst):
 def owner_me(ctx):
     u = ctx.user
     return {"owner": {k: u[k] for k in ("id", "username", "name")} if u else None,
-            "exams": [{"code": c, "name": control.EXAM_NAMES[c]} for c in control.EXAMS]}
+            "exams": [{"code": c, "name": control.EXAM_NAMES[c]} for c in control.EXAMS],
+            "access": [{"code": k, "name": v["name"], "exams": v["exams"], "note": v["note"]} for k, v in control.ACCESS.items()]}
 
 
 @route("GET", r"/api/owner/backup", role="owner")
@@ -1142,7 +1183,8 @@ def owner_add_institute(ctx):
     if tenancy.exists(slug):
         raise ApiError(400, "That institute code is taken.")
     control.add_institute(ctx.conn, slug, b.get("name"), b.get("valid_until"), b.get("exams") or [],
-                          b.get("plan") or "yearly", actor=ctx.user["username"], contact=b.get("contact") or "")
+                          b.get("plan") or "yearly", actor=ctx.user["username"], contact=b.get("contact") or "",
+                          access=b.get("access") or "full")
     password = tenancy.create(slug, admin_username, admin_password or None, str(b.get("admin_name") or "Institute admin")[:80])
     return {"slug": slug, "admin_username": admin_username, "admin_password": None if admin_password else password}
 
@@ -1509,8 +1551,11 @@ def admin_add_exam(ctx):
     except (TypeError, ValueError):
         raise ApiError(400, "Choose a batch and a paper format.")
     ids = b.get("workspace_ids") if isinstance(b.get("workspace_ids"), list) else []
+    _, spec = pattern_row(ctx, tpl) if tpl else (None, {})
+    if tpl and not patterns.visible(spec, exams(ctx), custom_patterns(ctx)):
+        raise ApiError(400, "That format is not part of your institute's package.")
     return {"id": exam_schedule.create_exam(ctx.conn, b.get("name"), b.get("exam_date"), batch, tpl, ids,
-                                            duration=b.get("duration", ""))}
+                                            duration=b.get("duration", ""), layout=b.get("layout"))}
 
 
 @route("GET", r"/api/admin/exams/(\d+)", role="admin")

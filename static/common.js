@@ -128,6 +128,60 @@ function fmtDate(ts) {
   return new Date(ts * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+/* ---------- paper patterns: presets, subjects and sections on/off (the same rules as patterns.py) ---------- */
+const PATTERN_KEYS = ['name', 'qtype', 'count', 'marks', 'negative', 'partial', 'instructions', 'per_unit'];
+function perUnit(sec) { return sec.qtype === 'comprehension' ? Number(sec.per_unit) || 2 : 1; }
+
+// Share `total` questions among the sections that are on, in proportion to their usual sizes.
+// sections: [usualCount, questionsPerUnit] for a section that is on, null for one that is off. Returns units.
+function balanceCounts(sections, total) {
+  const on = [];
+  sections.forEach((s, i) => { if (s) on.push({ i, c: Math.max(s[0], 1), u: s[1] }); });
+  const out = sections.map(() => 0);
+  if (!on.length || total <= 0) return out;
+  const weight = on.reduce((a, x) => a + x.c * x.u, 0);
+  const ideal = {}, units = {};
+  on.forEach((x) => { ideal[x.i] = (total * x.c * x.u) / weight; units[x.i] = Math.max(Math.floor(ideal[x.i] / x.u), total >= x.u ? 1 : 0); });
+  let left = total - on.reduce((a, x) => a + units[x.i] * x.u, 0);
+  while (left < 0) {
+    const big = on.reduce((m, x) => (units[x.i] * x.u > units[m.i] * m.u ? x : m), on[0]);
+    if (units[big.i] <= 1) break;
+    units[big.i] -= 1; left += big.u;
+  }
+  const order = [...on].sort((a, b) => (ideal[b.i] - units[b.i] * b.u) - (ideal[a.i] - units[a.i] * a.u));
+  while (left > 0) {
+    let fitted = false;
+    for (const x of order) {
+      if (x.u <= left) { units[x.i] += 1; left -= x.u; fitted = true; if (left <= 0) break; }
+    }
+    if (!fitted) break;
+  }
+  on.forEach((x) => { out[x.i] = units[x.i]; });
+  return out;
+}
+
+// The sections of a pattern for one subject, preset (index or null) and list of sections that are on (or null).
+function resolvePattern(spec, subjectKey, preset, on) {
+  const secs = (spec.sections || []).map((sec, idx) => {
+    const s = { idx, on: true };
+    PATTERN_KEYS.forEach((k) => { if (k in sec) s[k] = sec[k]; });
+    return s;
+  });
+  const subject = ((spec.subjects || {})[subjectKey || ''] || {}).sections || [];
+  subject.forEach((ch, i) => { if (secs[i]) PATTERN_KEYS.forEach((k) => { if (k in ch) secs[i][k] = ch[k]; }); });
+  const p = preset === null || preset === undefined || preset === '' ? null : (spec.presets || [])[Number(preset)];
+  if (p) (p.sections || []).forEach((ch, i) => { if (secs[i]) PATTERN_KEYS.concat(['on']).forEach((k) => { if (k in ch) secs[i][k] = ch[k]; }); });
+  const target = secs.reduce((a, s) => a + (s.on ? s.count * perUnit(s) : 0), 0);
+  if (on && spec.toggles) {
+    const defaults = secs.map((s) => (s.on ? s.count : 0) || spec.sections[s.idx].count);
+    secs.forEach((s) => { s.on = on.includes(s.idx); });
+    const counts = balanceCounts(secs.map((s, i) => (s.on ? [defaults[i], perUnit(s)] : null)), target);
+    secs.forEach((s, i) => { s.count = counts[i]; });
+  }
+  secs.forEach((s) => { if (!s.on) s.count = 0; });
+  return secs;
+}
+
 function marksLine(sec) {
   const parts = [`+${sec.marks} for a correct answer`];
   if (sec.partial) parts.push('partial marks for partly correct answers');

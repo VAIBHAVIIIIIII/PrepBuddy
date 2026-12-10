@@ -23,6 +23,7 @@ import time
 
 import ai
 import library
+import patterns
 import syllabus
 import figures
 
@@ -737,8 +738,14 @@ def _unit_pool(conn, ws_id, topic, key, lib_mask):
 # Generate
 # ----------------------------------------------------------------------------------------------
 
+def subject_key(conn, ws):
+    """The master syllabus key of a workspace's subject (physics, chemistry, mathematics, biology), or None."""
+    row = conn.execute("SELECT master_key FROM subjects WHERE id = ?", (ws["subject_id"],)).fetchone()
+    return row["master_key"] if row and "master_key" in row.keys() else None
+
+
 def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None, priorities=None, levels=None,
-                   library_exams=None, exam_section_id=None):
+                   library_exams=None, exam_section_id=None, layout=None, allowed=None):
     """Build a draft paper.
 
     priorities     {topic_id: weight} - how much of the paper each chosen topic should get.
@@ -746,12 +753,32 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
                    Leave it out to use the format's difficulty mix.
     library_exams  the institute's exams, to draw PYQ library questions of those exams as well (None: bank only).
     exam_section_id  the exam section the paper is for: the exam's paper format is used, and finalizing submits it.
+    layout         {"preset": index, "on": [section indexes]}: a preset of the pattern and the sections that are on
+                   (patterns with toggles). counts and levels are keyed by the pattern's own section indexes.
+    allowed        a check that the institute may use the pattern (its package); None allows every pattern.
     """
     ws = workspace_row(conn, ws_id)
     if exam_section_id:
         import exams  # late import: exams builds on this module
-        template_id = exams.section_for_paper(conn, ws_id, exam_section_id)
+        template_id, layout = exams.section_for_paper(conn, ws_id, exam_section_id)
     tpl, spec = _load_spec(conn, template_id)
+    if allowed is not None and not exam_section_id and not allowed(spec):
+        raise EngineError("That format is not part of your institute's package.")
+    try:
+        layout = patterns.clean_layout(spec, layout)
+        resolved = patterns.resolve(spec, subject_key(conn, ws), *((layout["preset"], layout["on"]) if layout else (None, None)))
+    except ValueError as exc:
+        raise EngineError(str(exc))
+    # the pattern's sections that are on, renumbered for the paper; counts and levels follow them
+    counts = counts if isinstance(counts, dict) else {}
+    on = [s for s in resolved if s["on"]]
+    counts = {str(new): counts.get(str(s["idx"]), counts.get(s["idx"], s["count"])) for new, s in enumerate(on)}
+    if isinstance(levels, dict):
+        levels = {str(new): levels.get(str(s["idx"]), levels.get(s["idx"])) for new, s in enumerate(on)
+                  if levels.get(str(s["idx"]), levels.get(s["idx"])) is not None}
+    elif isinstance(levels, (list, tuple)):
+        levels = [levels[s["idx"]] if s["idx"] < len(levels) else None for s in on]
+    spec = patterns.paper_spec(spec, resolved, layout["preset"] if layout else None)
     topic_ids = [int(t) for t in topic_ids]
     if not topic_ids:
         raise EngineError("Select at least one topic.")

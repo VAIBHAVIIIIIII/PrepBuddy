@@ -340,7 +340,7 @@ function myExamsCard(sections) {
   return h('div', { class: 'card stack', style: 'margin-top:1rem' }, h('h2', {}, 'Your exams'),
     h('ul', { class: 'exam-list' }, sections.map((s) => h('li', {},
       h('div', { class: 'grow' }, h('strong', {}, s.exam), h('span', { class: 'muted' }, ` ${s.subject}, ${s.batch}`),
-        h('div', { class: 'small muted' }, `${s.exam_date} (${examDay(s)}), format ${s.template}`)),
+        h('div', { class: 'small muted' }, `${s.exam_date} (${examDay(s)}), format ${s.template}${s.preset ? ' (' + s.preset + ')' : ''}`)),
       s.submitted ? chip('Submitted', 'final')
         : h('span', { class: 'row' }, chip(s.days_left < 0 ? 'Missed' : 'Not submitted', s.days_left <= 1 ? 'warn' : 'set_aside'),
           s.drafts ? chip(`${s.drafts} draft${s.drafts === 1 ? '' : 's'}`) : null,
@@ -1298,11 +1298,23 @@ async function tabGenerate(ws, body, sectionParam) {
   const examSelect = h('select', {}, h('option', { value: '' }, 'Not for an exam'),
     open.map((s) => h('option', { value: s.id }, `${s.exam} (${s.exam_date})`)));
   const examNote = h('div', { class: 'hint' });
+  // The pattern's preset and the sections that are on (patterns with toggles). An exam fixes both.
+  let preset = '';
+  let onList = null;
+  const examSec = () => open.find((s) => String(s.id) === examSelect.value);
   function applyExam() {
-    const sec = open.find((s) => String(s.id) === examSelect.value);
+    const sec = examSec();
     tplSelect.disabled = !!sec;
-    if (sec) { tplSelect.value = String(sec.template_id); title.value = `${sec.exam}: ${ws.subject}`; }
-    examNote.textContent = sec ? `Uses the exam's format (${sec.template}). Finalizing the paper submits it to your admin.` : '';
+    if (sec) {
+      if (state.templates.some((t) => t.id === sec.template_id)) tplSelect.value = String(sec.template_id);
+      title.value = `${sec.exam}: ${ws.subject}`;
+      preset = sec.layout && sec.layout.preset !== null && sec.layout.preset !== undefined ? String(sec.layout.preset) : '';
+      onList = sec.layout && sec.layout.on ? sec.layout.on : null;
+    } else if (tplSelect.disabled === false && examSelect.dataset.was) {
+      preset = ''; onList = null;  // leaving an exam: back to the plain pattern
+    }
+    examSelect.dataset.was = sec ? '1' : '';
+    examNote.textContent = sec ? `Uses the exam's format (${sec.template}${sec.preset ? ', ' + sec.preset : ''}). Finalizing the paper submits it to your admin.` : '';
   }
   if (sectionParam && open.some((s) => String(s.id) === String(sectionParam))) examSelect.value = String(sectionParam);
   const seed = h('input', { type: 'number', placeholder: 'Leave empty for a random draw' });
@@ -1365,7 +1377,13 @@ async function tabGenerate(ws, body, sectionParam) {
     without.length ? h('details', {}, h('summary', { class: 'muted' }, `${without.length} chapter${without.length === 1 ? '' : 's'} with no questions yet`),
       h('div', { class: 'stack', style: 'margin-top:.6rem' }, without.map(([label, ts]) => chapterBlock(label, ts)))) : null);
 
-  function spec() { return state.templates.find((t) => t.id === Number(tplSelect.value)).spec; }
+  function spec() {
+    const sec = examSec();
+    if (sec && sec.template_spec) return sec.template_spec;  // the exam's format, even one no longer offered
+    const t = state.templates.find((x) => x.id === Number(tplSelect.value));
+    return t ? t.spec : { sections: [] };
+  }
+  const resolved = () => resolvePattern(spec(), ws.subject_key, preset, onList);
   function selectedTopics() { return [...picks].filter(([, cb]) => cb.checked).map(([id]) => id); }
 
   const PRIORITIES = [[1, 'Low'], [2, 'Normal'], [3, 'High']];
@@ -1407,26 +1425,65 @@ async function tabGenerate(ws, body, sectionParam) {
     return base;
   }
 
+  const layoutBox = h('div', { class: 'stack' });
+  function drawLayout() {
+    const sp = spec();
+    const locked = !!examSec();
+    const parts = [];
+    if ((sp.presets || []).length) {
+      const pick = h('select', { disabled: locked, 'aria-label': 'Paper preset', onchange: () => { preset = pick.value; onList = null; drawSections(); } },
+        h('option', { value: '' }, 'All sections (standard)'), sp.presets.map((p, i) => h('option', { value: String(i) }, p.name)));
+      pick.value = preset;
+      parts.push(field('Preset', pick, 'Fills the sections, counts and marks of that year\'s official paper. Switch sections on or off below.'));
+    }
+    layoutBox.replaceChildren(...parts);
+  }
+
+  function toggleSection(idx, turnOn) {
+    const now = resolved().filter((x) => x.on).map((x) => x.idx);
+    const next = turnOn ? [...new Set(now.concat([idx]))] : now.filter((i) => i !== idx);
+    if (!next.length) { toast('Keep at least one section on.', true); drawSections(); return; }
+    onList = next.sort((a, b) => a - b);
+    drawSections();
+  }
+
   function drawSections() {
     rows = [];
     const s = spec();
+    const secs = resolved();
+    const locked = !!examSec();
+    const toggles = !!s.toggles;
     const tbody = h('tbody');
-    s.sections.forEach((sec) => {
+    secs.forEach((sec) => {
+      const sw = toggles ? h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: sec.on, disabled: locked,
+        'aria-label': `${sec.name} on or off`, onchange: (e) => toggleSection(sec.idx, e.target.checked) }) : null;
+      if (!sec.on) {
+        tbody.append(h('tr', { class: 'sec-off' }, toggles ? h('td', {}, sw) : null, h('td', {}, h('strong', {}, sec.name)),
+          h('td', { class: 'small muted' }, SECTION_TYPE[sec.qtype]), h('td', { colspan: 4, class: 'small muted' }, 'Off'),
+          h('td', { class: 'small muted' }, marksLine(sec))));
+        return;
+      }
       const start = splitMix(sec.count, s.difficulty_mix);
       const nums = start.map((value, k) => h('input', { type: 'number', min: 0, max: 200, value,
-        'aria-label': `${sec.name}: ${LEVEL[k + 1].toLowerCase()} questions`, oninput: updateAvail }));
+        'aria-label': `${sec.name}: ${LEVEL[k + 1].toLowerCase()} ${sec.qtype === 'comprehension' ? 'paragraphs' : 'questions'}`, oninput: updateAvail }));
       const totalCell = h('span', { class: 'diff-total' }, start.reduce((a, b) => a + b, 0));
-      rows.push({ nums, totalCell });
-      tbody.append(h('tr', {}, h('td', {}, h('strong', {}, sec.name)),
-        h('td', { class: 'small muted' }, SECTION_TYPE[sec.qtype]),
+      rows.push({ idx: sec.idx, sec, nums, totalCell });
+      tbody.append(h('tr', {}, toggles ? h('td', {}, sw) : null, h('td', {}, h('strong', {}, sec.name)),
+        h('td', { class: 'small muted' }, SECTION_TYPE[sec.qtype] + (sec.qtype === 'comprehension' ? ` (about ${perUnit(sec)} questions each)` : '')),
         nums.map((n) => h('td', {}, n)), h('td', {}, totalCell),
         h('td', { class: 'small muted' }, marksLine(sec))));
     });
-    rowsBox.replaceChildren(h('div', { style: 'overflow-x:auto' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Section', 'Type', 'Easy', 'Medium', 'Hard', 'Total', 'Marking'].map((x) => h('th', {}, x)))),
-      tbody)), h('p', { class: 'hint' }, 'The paper takes exactly these numbers when the bank has them.' + (spec().sections.some((x) => x.qtype === 'comprehension') ? ' In a paragraph section the numbers count paragraphs, and each paragraph brings all of its questions.' : '')));
+    const heads = (toggles ? ['On'] : []).concat(['Section', 'Type', 'Easy', 'Medium', 'Hard', 'Total', 'Marking']);
+    drawLayout();
+    rowsBox.replaceChildren(layoutBox, h('div', { style: 'overflow-x:auto' }, h('table', {},
+      h('thead', {}, h('tr', {}, heads.map((x) => h('th', {}, x)))), tbody)),
+    h('p', { class: 'pattern-total' }, totalLine),
+    h('p', { class: 'hint' }, 'The paper takes exactly these numbers when the bank has them.'
+      + (toggles ? ' Switching a section off moves its questions to the sections still on, so the paper keeps its size.' : '')
+      + (secs.some((x) => x.on && x.qtype === 'comprehension') ? ' In a paragraph section the numbers count paragraphs, and each paragraph brings all of its questions.' : '')));
     updateAvail();
   }
+  const totalLine = h('span');
 
   function readRow(i) {
     return rows[i].nums.map((n) => Math.max(0, Math.floor(Number(n.value) || 0)));
@@ -1434,12 +1491,20 @@ async function tabGenerate(ws, body, sectionParam) {
 
   function updateAvail() {
     const chosen = selectedTopics();
-    rows.forEach((row, i) => { row.totalCell.textContent = readRow(i).reduce((a, b) => a + b, 0); });
+    let qs = 0, marks = 0;
+    rows.forEach((row, i) => {
+      const n = readRow(i).reduce((a, b) => a + b, 0);
+      row.totalCell.textContent = n;
+      qs += n * perUnit(row.sec);
+      marks += n * perUnit(row.sec) * row.sec.marks;
+    });
+    const about = rows.some((r) => r.sec.qtype === 'comprehension') ? 'about ' : '';
+    totalLine.textContent = `Total: ${about}${qs} question${qs === 1 ? '' : 's'}, ${about}${marks} marks.`;
     if (!chosen.length) {
       availBox.replaceChildren(h('div', {}, 'Choose topics to see how many questions the bank can supply.'));
       return;
     }
-    availBox.replaceChildren(...spec().sections.map((sec, i) => {
+    availBox.replaceChildren(...rows.map(({ sec }, i) => {
       const counts = readRow(i);
       const want = counts.reduce((a, b) => a + b, 0);
       const cap = chosen.reduce((s, tid) => s + total(tid, sec.qtype), 0);
@@ -1453,7 +1518,7 @@ async function tabGenerate(ws, body, sectionParam) {
     }));
   }
 
-  tplSelect.addEventListener('change', () => { drawSections(); paintPriorities(); });
+  tplSelect.addEventListener('change', () => { preset = ''; onList = null; drawSections(); paintPriorities(); });
   examSelect.addEventListener('change', () => { applyExam(); drawSections(); paintPriorities(); });
   applyExam();
   drawSections();
@@ -1465,17 +1530,18 @@ async function tabGenerate(ws, body, sectionParam) {
     const topic_ids = selectedTopics();
     if (!topic_ids.length) { err.textContent = 'Choose at least one topic in step 1.'; return; }
     const cnt = {}, levels = {};
-    spec().sections.forEach((sec, i) => {
+    rows.forEach((row, i) => {
       const nums = readRow(i);
-      levels[i] = { easy: nums[0], medium: nums[1], hard: nums[2] };
-      cnt[i] = nums.reduce((a, b) => a + b, 0);
+      levels[row.idx] = { easy: nums[0], medium: nums[1], hard: nums[2] };
+      cnt[row.idx] = nums.reduce((a, b) => a + b, 0);
     });
+    const layout = { preset: preset === '' ? null : Number(preset), on: spec().toggles ? resolved().filter((x) => x.on).map((x) => x.idx) : null };
     if (!Object.values(cnt).some((n) => n > 0)) { err.textContent = 'Ask for at least one question in step 3.'; return; }
     const priorities = {};
     topic_ids.forEach((tid) => { priorities[tid] = prios.get(tid) || 2; });
     try {
       const r = await api('POST', `/api/ws/${ws.id}/generate`, { template_id: Number(tplSelect.value), topic_ids,
-        counts: cnt, levels, priorities, title: title.value, seed: seed.value === '' ? null : Number(seed.value), library: useLib,
+        counts: cnt, levels, layout, priorities, title: title.value, seed: seed.value === '' ? null : Number(seed.value), library: useLib,
         exam_section_id: examSelect.value ? Number(examSelect.value) : null });
       location.hash = '#/paper/' + r.paper_id;
     } catch (e) { err.textContent = e.message; }
@@ -1743,7 +1809,7 @@ async function adminExams(d, body) {
   if (d.extra) return adminExam(d, body, Number(d.extra));
   const res = await api('GET', '/api/admin/exams');
   const list = res.exams.length ? h('div', { class: 'stack' }, res.exams.map((e) => h('a', { class: 'card exam-card', href: '#/admin/exams/' + e.id },
-    h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, e.name), h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)}), format ${e.template}`)),
+    h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, e.name), h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)}), format ${e.template}${e.preset ? ' (' + e.preset + ')' : ''}`)),
       e.complete ? chip('All sections in', 'final') : chip(`${e.submitted} of ${e.total} in`, e.days_left <= 1 && e.days_left >= 0 ? 'warn' : 'set_aside')),
     h('progress', { class: 'read', max: e.total || 1, value: e.submitted, 'aria-label': `${e.submitted} of ${e.total} sections submitted` }))))
     : h('div', { class: 'card empty' }, 'No exams yet.');
@@ -1759,6 +1825,8 @@ function examEditor(d, exam) {
   const duration = h('input', { type: 'text', maxlength: 40, value: exam ? exam.duration : '', placeholder: 'For example 3 hours' });
   const batch = h('select', { required: true, disabled: !!exam, value: exam ? exam.batch_id : '' }, h('option', { value: '' }, 'Choose a batch'), options(d.batches, (b) => b.name));
   const tpl = h('select', { required: true, disabled: !!exam, value: exam ? exam.template_id : '' }, h('option', { value: '' }, 'Choose a format'), options(state.templates, (t) => t.name));
+  const layout = layoutPicker(() => (state.templates.find((t) => String(t.id) === String(tpl.value)) || {}).spec, exam ? exam.layout : null, !!exam);
+  tpl.addEventListener('change', () => layout.paint());
   const secBox = h('div', { class: 'stack', style: 'gap:.3rem' });
   const err = h('div', { class: 'error', role: 'alert' });
   let order = exam ? exam.sections.map((s) => s.workspace_id) : [];
@@ -1785,13 +1853,13 @@ function examEditor(d, exam) {
     try {
       if (exam) await api('PUT', '/api/admin/exams/' + exam.id, { name: name.value, exam_date: day.value, duration: duration.value, workspace_ids: order });
       else {
-        const r = await api('POST', '/api/admin/exams', { name: name.value, exam_date: day.value, duration: duration.value, batch_id: Number(batch.value), template_id: Number(tpl.value), workspace_ids: order });
+        const r = await api('POST', '/api/admin/exams', { name: name.value, exam_date: day.value, duration: duration.value, batch_id: Number(batch.value), template_id: Number(tpl.value), layout: layout.value(), workspace_ids: order });
         location.hash = '#/admin/exams/' + r.id;
       }
       dlg.close(); toast(exam ? 'Exam saved.' : 'Exam created. The teachers can see it now.'); render();
     } catch (e) { err.textContent = e.message; }
   } }, field('Name', name), h('div', { class: 'grid2' }, field('Date', day), field('Batch', batch)),
-  field('Paper format', tpl, 'Every subject uses this format for its part of the paper.'),
+  field('Paper format', tpl, 'Every subject uses this format for its part of the paper.'), layout.el,
   field('Duration (optional)', duration, 'Printed on the first page. Left empty, the usual duration from Printing is used.'),
   h('div', { class: 'field' }, h('label', {}, 'Sections, in the order they appear in the paper'), secBox),
   err, h('button', { class: 'btn primary', type: 'submit' }, exam ? 'Save exam' : 'Create exam')));
@@ -1821,7 +1889,7 @@ async function adminExam(d, body, examId) {
   body.append(h('div', { class: 'crumbs' }, h('a', { href: '#/admin/exams' }, 'All exams')),
     h('div', { class: 'card stack' },
       h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, e.name),
-        h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)})${e.duration ? ', ' + e.duration : ''}. Format ${e.template}, ${e.marks_per_section} marks per subject.`)),
+        h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)})${e.duration ? ', ' + e.duration : ''}. Format ${e.template}${e.preset ? ' (' + e.preset + ')' : ''}, ${e.marks_per_section} marks per subject.`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn small', type: 'button', onclick: () => examEditor(d, e) }, 'Change'),
         h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
@@ -1976,13 +2044,69 @@ function adminSubjects(d, body) {
   })));
 }
 
+// Built-in exam patterns come with the institute's package; only Full access adds its own.
+// Preset and sections on/off for an exam: every subject's paper follows them.
+function layoutPicker(getSpec, start, locked) {
+  let preset = start && start.preset !== null && start.preset !== undefined ? String(start.preset) : '';
+  let on = start && start.on ? start.on : null;
+  const box = h('div', { class: 'stack', style: 'gap:.5rem' });
+  function paint() {
+    const sp = getSpec();
+    if (!sp || (!(sp.presets || []).length && !sp.toggles)) { box.replaceChildren(); return; }
+    const secs = resolvePattern(sp, null, preset, on);
+    const pick = (sp.presets || []).length ? h('select', { disabled: locked, onchange: () => { preset = pick.value; on = null; paint(); } },
+      h('option', { value: '' }, 'All sections (standard)'), sp.presets.map((p, i) => h('option', { value: String(i) }, p.name))) : null;
+    if (pick) pick.value = preset;
+    const switches = sp.toggles ? secs.map((x) => h('label', { class: 'check' }, h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: x.on, disabled: locked,
+      onchange: (e) => {
+        const now = secs.filter((y) => y.on).map((y) => y.idx);
+        const next = e.target.checked ? now.concat([x.idx]) : now.filter((i) => i !== x.idx);
+        if (!next.length) { toast('Keep at least one section on.', true); paint(); return; }
+        on = next.sort((a, b) => a - b); paint();
+      } }), ` ${x.name}`, h('span', { class: 'small muted' }, x.on ? ` \u2014 ${x.count} ${x.qtype === 'comprehension' ? 'paragraphs' : 'questions'}, +${x.marks}${x.negative ? '/\u2212' + x.negative : ''}` : ' \u2014 off'))) : [];
+    const qs = secs.reduce((a, x) => a + (x.on ? x.count * perUnit(x) : 0), 0);
+    const marks = secs.reduce((a, x) => a + (x.on ? x.count * perUnit(x) * x.marks : 0), 0);
+    box.replaceChildren(pick ? field('Preset', pick, 'Sections, counts and marks of that year\'s official paper.') : '',
+      sp.toggles ? h('div', { class: 'field' }, h('label', {}, 'Sections'), h('div', { class: 'switch-list' }, switches)) : '',
+      h('p', { class: 'small muted' }, `Each subject: ${qs} questions, ${marks} marks${sp.subjects ? ' (some subjects differ)' : ''}.`));
+  }
+  paint();
+  return { el: box, paint, value: () => ({ preset: preset === '' ? null : Number(preset), on: (getSpec() || {}).toggles && on ? on : null }) };
+}
+
+function patternSummary(t) {
+  const secs = resolvePattern(t.spec, null, null, null);
+  const items = secs.map((s) => h('li', {}, `${s.name}: ${s.count} ${s.qtype === 'comprehension' ? 'paragraph' + (s.count === 1 ? '' : 's') + ', each with its own questions' : QTYPE[s.qtype].toLowerCase()}, ${marksLine(s)}.`));
+  const subjects = Object.entries(t.spec.subjects || {}).map(([k, v]) => {
+    const ch = (v.sections || [])[0] || {};
+    const bits = [ch.count ? `${ch.count} questions` : null, ch.marks ? `${ch.marks} marks each` : null].filter(Boolean).join(', ');
+    return h('li', { class: 'muted' }, `${k[0].toUpperCase() + k.slice(1)}: ${bits}.`);
+  });
+  const presets = (t.spec.presets || []).length
+    ? h('p', { class: 'small muted' }, 'Presets from the official papers: ' + t.spec.presets.map((p) => p.name).join(', ')
+      + '. Teachers pick a preset and switch sections on or off; the questions of a section that is off go to the others.')
+    : null;
+  return [h('ul', {}, items, subjects), presets];
+}
+
 function adminFormats(d, body) {
-  body.append(h('div', { class: 'row spread', style: 'margin-bottom:1rem' }, h('p', { class: 'muted', style: 'margin:0' }, 'A format describes one subject\'s part of a paper: its sections, question counts and marking.'),
-    h('button', { class: 'btn primary', type: 'button', onclick: () => formatEditor(null) }, 'New format')),
-  h('div', { class: 'stack' }, state.templates.map((t) => h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('h2', {}, t.name),
-    h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => formatEditor(t) }, 'Edit'),
-      h('button', { class: 'btn small danger', type: 'button', onclick: () => confirm('Delete this format? Existing papers keep their layout.') && attempt(() => api('DELETE', '/api/admin/templates/' + t.id)).then(async () => { await loadMeta(); render(); }) }, 'Delete'))),
-  h('ul', {}, t.spec.sections.map((s) => h('li', {}, `${s.name}: ${s.count} ${s.qtype === 'comprehension' ? 'paragraph' + (s.count === 1 ? '' : 's') + ', each with its own questions' : QTYPE[s.qtype].toLowerCase()}, ${marksLine(s)}.`)))))));
+  const custom = !state.licence || state.licence.custom_patterns !== false;
+  const builtins = state.templates.filter((t) => t.builtin);
+  const own = state.templates.filter((t) => !t.builtin);
+  body.append(
+    h('p', { class: 'muted', style: 'margin:0 0 1rem' }, 'A format describes one subject\'s part of a paper: its sections, question counts and marking.'),
+    h('h2', { style: 'margin-bottom:.6rem' }, 'Exam patterns'),
+    h('p', { class: 'small muted', style: 'margin-bottom:.8rem' }, `Included with your package${state.licence && state.licence.access_name ? ` (${state.licence.access_name})` : ''}, built in and kept up to date.`),
+    h('div', { class: 'stack' }, builtins.map((t) => h('div', { class: 'card' },
+      h('div', { class: 'row spread' }, h('h2', {}, t.name), h('span', { class: 'chip fresh' }, 'Built in')), patternSummary(t)))),
+    h('div', { class: 'row spread', style: 'margin:1.6rem 0 .6rem' }, h('h2', {}, 'Your own patterns'),
+      custom ? h('button', { class: 'btn primary', type: 'button', onclick: () => formatEditor(null) }, 'New format') : null),
+    custom
+      ? (own.length ? h('div', { class: 'stack' }, own.map((t) => h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('h2', {}, t.name),
+        h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => formatEditor(t) }, 'Edit'),
+          h('button', { class: 'btn small danger', type: 'button', onclick: () => confirm('Delete this format? Existing papers keep their layout.') && attempt(() => api('DELETE', '/api/admin/templates/' + t.id)).then(async () => { await loadMeta(); render(); }) }, 'Delete'))),
+        patternSummary(t)))) : h('p', { class: 'muted' }, 'None yet.'))
+      : h('div', { class: 'banner' }, 'Custom patterns are part of Full access. Your package includes the exam patterns above; ask the platform owner to upgrade for your own.'));
 }
 
 function formatEditor(tpl) {

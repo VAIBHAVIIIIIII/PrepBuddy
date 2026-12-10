@@ -30,7 +30,6 @@ visitor ──HTTPS──> Caddy :443 ──HTTP──> Paper Desk 127.0.0.1:800
 
 ```
 git clone <your private repository> paperdesk && cd paperdesk
-git checkout multi-institute            # or main, once merged
 sudo bash deploy/install.sh example.com you@example.com
 ```
 
@@ -49,7 +48,8 @@ The script:
 Then:
 
 1. Open `https://example.com/owner` and sign in as `owner` with the printed password. Change the password.
-2. Create the first institute (for example the code `sunrise`). Its address is `https://sunrise.example.com`. The
+2. Create the first institute (for example the code `sunrise`) and pick its package: Full access, JEE (Main +
+   Advanced), MHT CET or NEET. Its address is `https://sunrise.example.com`. The
    first visit to a new subdomain takes a few seconds while Caddy gets its certificate.
 3. Fill in the rest of `/etc/paperdesk/env` (next section), then run `sudo systemctl restart paperdesk`.
 4. Set up off-site backups (section 4) and run one: `sudo systemctl start paperdesk-backup`.

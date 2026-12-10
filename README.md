@@ -46,8 +46,19 @@ field. The session cookie names the institute, and every request opens only that
 questions or papers. The institute admin manages teachers, workspaces and formats and sees finalized papers.
 A teacher sees only their own workspaces.
 
-**Licence.** Each institute has a plan, a set of exams (`JEE_MAIN`, `JEE_ADV`, `MHT_CET`, `NEET`; all four is the
-full package), a last paid day `valid_until` and a status. The server checks it on every request (dates in
+**Package.** The owner picks one of four packages for each institute; it decides the exams and the paper
+patterns:
+
+| Package | Exams | Paper patterns |
+|---|---|---|
+| Full access | the exams the owner ticks (all four by default) | the exams' built-in patterns, plus the institute's own custom patterns |
+| JEE (Main + Advanced) | `JEE_MAIN`, `JEE_ADV` | JEE Main and JEE Advanced only; the admin cannot add patterns |
+| MHT CET | `MHT_CET` | MHT CET (standard) only; the admin cannot add patterns |
+| NEET | `NEET` | NEET only; the admin cannot add patterns |
+
+Institutes created before packages existed are Full access.
+
+**Licence.** Each institute has a billing plan, its package and exams, a last paid day `valid_until` and a status. The server checks it on every request (dates in
 Asia/Kolkata):
 
 | When | What works |
@@ -109,6 +120,25 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
   sure about are refused). Paragraphs are loaded from JSON (see the tool's help). A question already in the library
   is not added again; the new exam is added to its list. `--summary` prints the counts, which the owner panel also
   shows.
+
+## Paper patterns
+
+The exam patterns are built in (`patterns.py`) and kept up to date in every institute at each start; admins cannot
+change or delete them. Each pattern describes one subject's part of a paper.
+
+- **JEE Main:** 20 single correct and 5 numerical, +4 / -1.
+- **JEE Advanced:** one pattern with five sections (single correct, one or more correct, numerical value, matching
+  list, paragraphs). A **preset** fills the sections, counts and marks of an official paper (2022 to 2025, Paper 1
+  and Paper 2, taken from the instruction pages of the papers at jeeadv.ac.in; each is 60 marks per subject).
+  Each section can be **switched off**; its questions go to the sections still on, in proportion to their sizes, so
+  the paper keeps its number of questions (a paragraph counts as two). An exam fixes the preset and the sections
+  for every subject.
+- **NEET:** 45 single correct per subject (Biology 90), +4 / -1.
+- **MHT CET (standard):** 50 single correct per subject at 1 mark (Mathematics 2 marks; Biology 100 questions), no
+  negative marking.
+
+A paper keeps its own copy of the pattern it was made with (only the sections that were on). The two older JEE
+Advanced patterns became this one; "JEE Advanced with paragraphs and matching" stays only while an exam uses it.
 
 ## Exams, reminders and the full paper
 

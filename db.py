@@ -8,6 +8,8 @@ import secrets
 import sqlite3
 import urllib.parse
 
+import patterns
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("PAPER_DESK_DB", os.path.join(BASE_DIR, "data", "paper_desk.db"))
 
@@ -282,43 +284,9 @@ CREATE TABLE IF NOT EXISTS print_assets (
 );
 """
 
-# Patterns are per subject: each teacher generates only their own subject's part of a paper.
-DEFAULT_TEMPLATES = {
-    "JEE Main style": {
-        "difficulty_mix": {"1": 0.3, "2": 0.5, "3": 0.2},
-        "sections": [
-            {"name": "Section A", "qtype": "mcq_single", "count": 20, "marks": 4, "negative": 1,
-             "partial": False, "instructions": "Single correct answer."},
-            {"name": "Section B", "qtype": "numerical", "count": 5, "marks": 4, "negative": 0,
-             "partial": False, "instructions": "Numerical value answer."},
-        ],
-    },
-    "JEE Advanced style": {
-        "difficulty_mix": {"1": 0.2, "2": 0.4, "3": 0.4},
-        "sections": [
-            {"name": "Section 1", "qtype": "mcq_single", "count": 4, "marks": 3, "negative": 1,
-             "partial": False, "instructions": "Only one option is correct."},
-            {"name": "Section 2", "qtype": "mcq_multi", "count": 4, "marks": 4, "negative": 2,
-             "partial": True, "instructions": "One or more options are correct. Partial marks for partially correct answers."},
-            {"name": "Section 3", "qtype": "numerical", "count": 4, "marks": 4, "negative": 0,
-             "partial": False, "instructions": "The answer is a non-negative integer or a decimal number."},
-        ],
-    },
-    "JEE Advanced with paragraphs and matching": {
-        "difficulty_mix": {"1": 0.2, "2": 0.4, "3": 0.4},
-        "sections": [
-            {"name": "Section 1", "qtype": "mcq_single", "count": 3, "marks": 3, "negative": 1,
-             "partial": False, "instructions": "Only one option is correct."},
-            {"name": "Section 2", "qtype": "mcq_multi", "count": 3, "marks": 4, "negative": 2,
-             "partial": True, "instructions": "One or more options are correct."},
-            {"name": "Section 3", "qtype": "comprehension", "count": 2, "marks": 3, "negative": 1,
-             "partial": False, "instructions": "Each paragraph is followed by questions. Only one option is correct."},
-            {"name": "Section 4", "qtype": "matrix", "count": 2, "marks": 3, "negative": 0,
-             "partial": False, "instructions": "Match the entries of Column I with Column II. Each Column I entry may match one or more entries of Column II."},
-            {"name": "Section 5", "qtype": "numerical", "count": 3, "marks": 4, "negative": 0,
-             "partial": False, "instructions": "The answer is a number."},
-        ],
-    },
+# Patterns are per subject: each teacher generates only their own subject's part of a paper. The exam patterns are
+# built in (patterns.py); this example is an institute's own pattern, offered to new Full-access institutes.
+CUSTOM_EXAMPLES = {
     "Chapter test (custom example)": {
         "difficulty_mix": {"1": 0.4, "2": 0.4, "3": 0.2},
         "sections": [
@@ -443,6 +411,9 @@ def migrate(conn):
     if "device_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
         conn.execute("ALTER TABLE sessions ADD COLUMN device_id INTEGER")
     # phase 6: an exam's own duration for the first page
+    if "layout" not in {row["name"] for row in conn.execute("PRAGMA table_info(exams)")}:
+        # the exam's pattern preset and the sections that are on: {"preset": 0, "on": [0, 1, 2]} (empty: as is)
+        conn.execute("ALTER TABLE exams ADD COLUMN layout TEXT NOT NULL DEFAULT ''")
     if "duration" not in {row["name"] for row in conn.execute("PRAGMA table_info(exams)")}:
         conn.execute("ALTER TABLE exams ADD COLUMN duration TEXT NOT NULL DEFAULT ''")
     # phase 5: exam sections on papers, e-mail addresses for reminders (the new tables come from SCHEMA)
@@ -484,8 +455,10 @@ def init_db(conn, admin_username="admin", admin_password=None, admin_name="Admin
     password if a new admin was created, otherwise None. create_admin=False only brings the schema up to date."""
     conn.executescript(SCHEMA)
     migrate(conn)
-    for name, spec in DEFAULT_TEMPLATES.items():
-        conn.execute("INSERT OR IGNORE INTO templates (name, spec) VALUES (?, ?)", (name, json.dumps(spec)))
+    if not conn.execute("SELECT 1 FROM templates").fetchone():  # a new institute: the example, once
+        for name, spec in CUSTOM_EXAMPLES.items():
+            conn.execute("INSERT INTO templates (name, spec) VALUES (?, ?)", (name, json.dumps(spec)))
+    patterns.sync(conn)
     new_password = None
     if create_admin and conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0:
         new_password = admin_password or os.environ.get("PAPER_DESK_ADMIN_PASSWORD") or secrets.token_urlsafe(9)

@@ -188,7 +188,7 @@ class EngineTopicTests(unittest.TestCase):
         self.kin = topic(self.conn, KIN)["id"]
         sid = self.conn.execute("SELECT subject_id FROM topics WHERE id = ?", (self.kin,)).fetchone()[0]
         self.unsorted = syllabus.unsorted_topic(self.conn, sid)
-        self.tpl = self.conn.execute("SELECT id FROM templates WHERE name = 'JEE Main style'").fetchone()["id"]
+        self.tpl = self.conn.execute("SELECT id FROM templates WHERE name = 'JEE Main'").fetchone()["id"]
 
     def test_generator_refuses_unsorted_and_inactive_topics(self):
         for i in range(30):

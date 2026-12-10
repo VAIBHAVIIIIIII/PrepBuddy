@@ -71,7 +71,7 @@ class ExamWorld(unittest.TestCase):
 
     def submit(self, exam_id, subject, finalize=True):
         ws = self.w["ws"][subject]
-        other_tpl = self.conn.execute("SELECT id FROM templates WHERE name = 'JEE Main style'").fetchone()[0]
+        other_tpl = self.conn.execute("SELECT id FROM templates WHERE name = 'JEE Main'").fetchone()[0]
         pid = engine.generate_paper(self.conn, ws, other_tpl, [self.w["topic"][subject]], {}, f"{subject} paper",
                                     exam_section_id=self.section(exam_id, subject))
         if finalize:
@@ -337,7 +337,7 @@ class ExamHttpTests(ServerCase):
         teacher.login("alpha", "teacher")
         conn = tenancy.connect("alpha")
         batch = conn.execute("SELECT batch_id FROM workspaces WHERE id = ?", (info["ws"],)).fetchone()[0]
-        tpl = conn.execute("SELECT id FROM templates WHERE name LIKE 'JEE Main style%'").fetchone()[0]
+        tpl = conn.execute("SELECT id FROM templates WHERE name LIKE 'JEE Main%'").fetchone()[0]
         topics = [r[0] for r in conn.execute("SELECT id FROM topics WHERE name LIKE 'Topic % AAA'")]
         conn.close()
         day = (self.today + timedelta(days=5)).isoformat()

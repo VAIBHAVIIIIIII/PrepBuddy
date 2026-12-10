@@ -17,6 +17,7 @@ from datetime import date, datetime
 import control
 import engine
 import notify
+import patterns
 
 REMINDER_HOUR = 8  # no reminders before 08:00 in India
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -72,7 +73,17 @@ def _duration(value):
     return text
 
 
-def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, today=None, duration=""):
+def _layout(conn, template_id, layout):
+    """The exam's preset and sections that are on, checked against its pattern; '' when it uses the pattern as is."""
+    row = conn.execute("SELECT spec FROM templates WHERE id = ?", (template_id,)).fetchone()
+    try:
+        clean = patterns.clean_layout(json.loads(row["spec"]), layout) if row else None
+    except ValueError as exc:
+        raise ExamError(str(exc))
+    return json.dumps(clean) if clean else ""
+
+
+def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, today=None, duration="", layout=None):
     name = str(name or "").strip()[:120]
     if not name:
         raise ExamError("Give the exam a name.")
@@ -84,8 +95,9 @@ def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, tod
     if not conn.execute("SELECT 1 FROM templates WHERE id = ?", (template_id,)).fetchone():
         raise ExamError("Choose a paper format.")
     ids = _check_workspaces(conn, int(batch_id), workspace_ids)
-    exam_id = conn.execute("INSERT INTO exams (name, exam_date, batch_id, template_id, duration) VALUES (?, ?, ?, ?, ?)",
-                           (name, day.isoformat(), int(batch_id), int(template_id), _duration(duration))).lastrowid
+    exam_id = conn.execute("INSERT INTO exams (name, exam_date, batch_id, template_id, duration, layout) VALUES (?, ?, ?, ?, ?, ?)",
+                           (name, day.isoformat(), int(batch_id), int(template_id), _duration(duration),
+                            _layout(conn, template_id, layout))).lastrowid
     for pos, w in enumerate(ids):
         conn.execute("INSERT INTO exam_sections (exam_id, workspace_id, pos) VALUES (?, ?, ?)", (exam_id, w, pos))
     for t in {r[0] for r in conn.execute(
@@ -145,13 +157,24 @@ def _section_json(conn, s):
             "submitted_at": s["submitted_at"], "drafts": drafts}
 
 
+def _preset_name(spec, layout):
+    presets = spec.get("presets") or []
+    if layout and layout.get("preset") is not None and 0 <= layout["preset"] < len(presets):
+        return presets[layout["preset"]]["name"]
+    return None
+
+
 def exam_json(conn, exam, today=None):
     today = today or control.today_ist()
     secs = [_section_json(conn, s) for s in sections(conn, exam["id"])]
     spec = json.loads(exam["template_spec"])
+    layout = json.loads(exam["layout"]) if exam["layout"] else None
+    secs_on = [s for s in patterns.resolve(spec, None, *((layout["preset"], layout["on"]) if layout else (None, None))) if s["on"]]
+    preset = _preset_name(spec, layout)
     return {"id": exam["id"], "name": exam["name"], "exam_date": exam["exam_date"], "duration": exam["duration"],
             "batch_id": exam["batch_id"], "batch": exam["batch_name"], "template_id": exam["template_id"], "template": exam["template_name"],
-            "marks_per_section": sum(s["count"] * s["marks"] for s in spec["sections"]),
+            "layout": layout, "preset": preset,
+            "marks_per_section": sum(s["count"] * patterns.per_unit(s) * s["marks"] for s in secs_on),
             "days_left": (date.fromisoformat(exam["exam_date"]) - today).days,
             "sections": secs, "submitted": sum(1 for s in secs if s["submitted"]), "total": len(secs),
             "complete": bool(secs) and all(s["submitted"] for s in secs)}
@@ -169,14 +192,16 @@ def teacher_exams(conn, teacher_id, today=None, past_days=14):
     today = today or control.today_ist()
     since = date.fromordinal(today.toordinal() - past_days).isoformat()
     out = []
-    for s in conn.execute(SECTION_SELECT.replace("SELECT s.*", "SELECT s.*, e.name AS exam_name, e.exam_date, e.template_id, "
-                                                 "b.name AS batch, t.name AS template")
+    for s in conn.execute(SECTION_SELECT.replace("SELECT s.*", "SELECT s.*, e.name AS exam_name, e.exam_date, e.template_id, e.layout, "
+                                                 "b.name AS batch, t.name AS template, t.spec AS template_spec")
                           .replace("FROM exam_sections s", "FROM exam_sections s JOIN exams e ON e.id = s.exam_id "
                                    "JOIN batches b ON b.id = e.batch_id JOIN templates t ON t.id = e.template_id")
                           + " WHERE w.teacher_id = ? AND e.exam_date >= ? ORDER BY e.exam_date, e.id", (teacher_id, since)):
         item = _section_json(conn, s)
         item.update(exam_id=s["exam_id"], exam=s["exam_name"], exam_date=s["exam_date"], batch=s["batch"],
                     template_id=s["template_id"], template=s["template"],
+                    template_spec=json.loads(s["template_spec"]), layout=json.loads(s["layout"]) if s["layout"] else None,
+                    preset=_preset_name(json.loads(s["template_spec"]), json.loads(s["layout"]) if s["layout"] else None),
                     days_left=(date.fromisoformat(s["exam_date"]) - today).days)
         out.append(item)
     return out
@@ -184,14 +209,14 @@ def teacher_exams(conn, teacher_id, today=None, past_days=14):
 
 def section_for_paper(conn, ws_id, section_id):
     """The section a teacher is making a paper for: it must be this workspace's and still open. Returns the
-    exam's paper format id (the paper must use it)."""
-    row = conn.execute("SELECT s.*, e.template_id FROM exam_sections s JOIN exams e ON e.id = s.exam_id "
+    exam's paper format id and its layout (the paper must use them)."""
+    row = conn.execute("SELECT s.*, e.template_id, e.layout FROM exam_sections s JOIN exams e ON e.id = s.exam_id "
                        "WHERE s.id = ? AND s.workspace_id = ?", (int(section_id), ws_id)).fetchone()
     if not row:
         raise ExamError("That exam section is not one of this workspace's.")
     if row["paper_id"]:
         raise ExamError("This exam section has already been submitted.")
-    return row["template_id"]
+    return row["template_id"], (json.loads(row["layout"]) if row["layout"] else None)
 
 
 def check_submit(conn, paper):
