@@ -186,11 +186,26 @@ function resetAdmin(inst) {
 }
 
 async function load() {
-  const [res, lib] = await Promise.all([api('GET', '/api/owner/institutes'), api('GET', '/api/owner/library')]);
+  const [res, lib, backup] = await Promise.all([api('GET', '/api/owner/institutes'), api('GET', '/api/owner/library'),
+    api('GET', '/api/owner/backup').catch(() => null)]);
+  ostate.backup = backup;
   ostate.institutes = res.institutes;
   ostate.today = res.today;
   ostate.library = lib;
   viewList();
+}
+
+// The last nightly backup, so a failed or missing one is noticed (tools/backup.py writes the status).
+function backupNote(b) {
+  if (!b) return null;
+  if (!b.last) return h('div', { class: 'banner warn', role: 'status' }, 'No backup has run yet. Set up the nightly backup (docs/DEPLOY.md).');
+  const l = b.last;
+  const when = new Date((l.finished_at || l.started_at) * 1000).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  const hours = (Date.now() / 1000 - (l.finished_at || l.started_at)) / 3600;
+  if (!l.ok) return h('div', { class: 'banner warn', role: 'alert' }, `The last backup (${when}) failed: ${l.error || 'unknown error'}`);
+  if (hours > 36) return h('div', { class: 'banner warn', role: 'alert' }, `The last backup was ${when}, more than a day ago. Check the backup timer.`);
+  return h('p', { class: 'small muted' }, `Last backup ${when}: ${l.institutes} institutes, ${(l.size / 1048576).toFixed(1)} MB, `
+    + (l.copied ? 'copied off the machine.' : 'NOT copied off the machine (set PAPER_DESK_BACKUP_COPY).') + ` ${b.archives} archives kept here.`);
 }
 
 function viewList() {
@@ -200,6 +215,7 @@ function viewList() {
   mount(shell(
     h('div', { class: 'row spread' }, h('h1', {}, 'Institutes'),
       h('button', { class: 'btn primary', type: 'button', onclick: addDialog }, 'New institute')),
+    backupNote(ostate.backup),
     h('p', { class: 'muted' }, `${list.length} institutes: ${count('active')} active, ${count('read_only')} read-only, ${count('locked')} locked. `
       + `Today (IST) is ${ostate.today}. Usage is the last 30 days.`),
     list.length ? h('div', { class: 'card table-wrap', style: 'margin-top:1rem' }, h('table', {},

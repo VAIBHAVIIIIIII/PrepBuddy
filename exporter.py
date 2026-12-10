@@ -117,3 +117,50 @@ def workspace_zip(conn, ws_id):
                     full = os.path.join(root, name)
                     zf.write(full, os.path.relpath(full, tmp))
         return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------------------------
+# Phase 8: one institute's data, to hand to the institute (readable files only)
+# ----------------------------------------------------------------------------------------------
+
+EXPORT_README = """Paper Desk export: {name} ({slug}), made {when}
+
+questions/questions.json   every question of every workspace, with its topic, answer, solution and state
+questions/*.csv            single-correct, multiple-correct, numerical and matrix questions, in the layout
+                           Paper Desk's CSV import reads (paragraph questions are in the JSON only)
+questions/figures/         the pictures the questions and solutions use
+papers.json                every paper: sections, questions in order, answers. Past-year questions from the
+                           platform's shared library are not the institute's data: they appear as placeholders.
+exams.json                 exams, their subject sections and which paper was submitted
+people.csv                 names, usernames, roles and e-mail addresses (no passwords)
+"""
+
+
+def institute_export(conn, out_zip, slug, name=""):
+    """Everything the institute made, as readable files in one zip. No password hashes, sessions or devices."""
+    import exams as exam_schedule  # late: exams imports engine, which this module also needs
+    from datetime import datetime
+    with tempfile.TemporaryDirectory() as tmp:
+        export_all(conn, os.path.join(tmp, "questions"))
+        # library_visible=False: a shared-library question stays in its place (numbering kept) as a placeholder,
+        # without its text, answer or solution, which belong to the platform
+        papers = [engine.paper_detail(conn, r["id"], library_visible=False)
+                  for r in conn.execute("SELECT id FROM papers ORDER BY id")]
+        with open(os.path.join(tmp, "papers.json"), "w") as fh:
+            json.dump(papers, fh, indent=1, ensure_ascii=False, default=str)
+        with open(os.path.join(tmp, "exams.json"), "w") as fh:
+            json.dump(exam_schedule.list_exams(conn), fh, indent=1, ensure_ascii=False, default=str)
+        with open(os.path.join(tmp, "people.csv"), "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["name", "username", "role", "email"])
+            for u in conn.execute("SELECT name, username, role, email FROM users ORDER BY role, name"):
+                w.writerow([u["name"], u["username"], u["role"], u["email"]])
+        with open(os.path.join(tmp, "README.txt"), "w") as fh:
+            fh.write(EXPORT_README.format(name=name or slug, slug=slug, when=datetime.now().isoformat(timespec="minutes")))
+        os.makedirs(os.path.dirname(os.path.abspath(out_zip)), exist_ok=True)
+        with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
+            for dirpath, _dirs, files in os.walk(tmp):
+                for f in sorted(files):
+                    full = os.path.join(dirpath, f)
+                    z.write(full, os.path.relpath(full, tmp))
+    return out_zip

@@ -1,0 +1,12 @@
+# /etc/systemd/system/paperdesk-backup.timer: every night at 02:30 India time.
+# Persistent: a night missed while the server was off runs at the next start.
+[Unit]
+Description=Nightly Paper Desk backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

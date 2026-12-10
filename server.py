@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import ai
+import backups
 import control
 import devices
 import exporter
@@ -30,6 +32,7 @@ import imports
 import library
 import notify
 import printing
+import ratelimit
 import syllabus
 import tenancy
 import webpush
@@ -58,6 +61,7 @@ class Ctx:
         self.cookie = None  # ("set", value) or ("clear", None)
         self.device_cookie = None  # the same for the "keep me signed in" cookie
         self.device_id = None  # the device this request came from, when its cookie checked out
+        self.ip, self.peer, self.forwarded = "", "", ""  # the client's address (for rate limits) and how it arrived
 
 
 class Raw:
@@ -296,6 +300,41 @@ def locked_message(inst):
             f"{lic['delete_after']}. Please renew to sign in again.")
 
 
+# ----------------------------------------------------------------------------------------------
+# Operations (phase 8): a health check for monitoring, and the question Caddy asks before getting a certificate
+# ----------------------------------------------------------------------------------------------
+
+@route("GET", r"/api/health", role=None, access="always")
+def api_health(ctx):
+    cc = control.connect()  # the control database opens and answers
+    try:
+        cc.execute("SELECT 1").fetchone()
+    finally:
+        cc.close()
+    return {"ok": True}
+
+
+@route("GET", r"/api/internal/tls-check", role=None, access="always")
+def tls_check(ctx):
+    """Caddy's on-demand TLS asks here before it gets a certificate for a host name. Only names of this platform get
+    one: the main domain and the subdomains of institutes that exist. Only Caddy itself may ask (from this machine,
+    not a request it forwards, which would carry X-Forwarded-For)."""
+    if ctx.peer not in ("127.0.0.1", "::1") or ctx.forwarded:
+        raise ApiError(404, "Not found.")
+    name = str(ctx.query.get("domain", [""])[0]).strip().lower().rstrip(".")
+    if BASE_DOMAIN and name in (BASE_DOMAIN, "www." + BASE_DOMAIN):
+        return {"ok": True}
+    slug = host_institute(name)
+    if slug and tenancy.exists(slug):
+        cc = control.connect()
+        try:
+            if control.institute(cc, slug):
+                return {"ok": True}
+        finally:
+            cc.close()
+    raise ApiError(404, "Unknown host name.")
+
+
 @route("GET", r"/api/me", role=None, access="always")
 def api_me(ctx):
     u = ctx.user
@@ -307,6 +346,8 @@ def api_me(ctx):
 @route("POST", r"/api/login", role=None, access="always", usage="logins")
 def api_login(ctx):
     username, password = str(ctx.body.get("username", "")).strip(), str(ctx.body.get("password", ""))
+    ratelimit.LIMITER.hit("login_ip", ctx.ip)  # counted before the password is checked: guessing is slowed either way
+    ratelimit.LIMITER.hit("login_user", (ctx.institute["slug"] if ctx.institute else "", username.lower()))
     row = ctx.conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone() if ctx.conn else None
     if not row or not db.check_password(password, row["pw_salt"], row["pw_hash"]):
         time.sleep(0.4)
@@ -1031,8 +1072,19 @@ def owner_me(ctx):
             "exams": [{"code": c, "name": control.EXAM_NAMES[c]} for c in control.EXAMS]}
 
 
+@route("GET", r"/api/owner/backup", role="owner")
+def owner_backup(ctx):
+    """How the last nightly backup went (never the archives themselves)."""
+    out = os.environ.get("PAPER_DESK_BACKUP_DIR") or os.path.join(os.path.dirname(tenancy.data_dir()), "backups")
+    last = backups.last_status(out)
+    if last:
+        last = {k: last.get(k) for k in ("started_at", "finished_at", "ok", "size", "institutes", "copied", "error")}
+    return {"last": last, "archives": len(backups.archives(out))}
+
+
 @route("POST", r"/api/owner/login", role=None)
 def owner_login(ctx):
+    ratelimit.LIMITER.hit("owner_login_ip", ctx.ip)
     found = control.owner_login(ctx.conn, str(ctx.body.get("username", "")).strip(), str(ctx.body.get("password", "")))
     if not found:
         time.sleep(0.4)
@@ -1155,6 +1207,7 @@ CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
 
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
+UPLOAD_USAGE = {"ai_drafts", "ai_reads", "topic_sorts"}  # routes that call Gemini share the upload limit
 SHELL_FILES = ("index.html", "app.js", "common.js", "style.css", "icon.svg", "manifest.webmanifest",
                "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png")
 
@@ -1201,9 +1254,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
 
-    def send_json(self, data, status=200, cookie=None, cookie_name=SESSION_COOKIE, device_cookie=None):
+    def send_json(self, data, status=200, cookie=None, cookie_name=SESSION_COOKIE, device_cookie=None, extra_headers=None):
         raw = json.dumps(data).encode("utf-8")
-        extra = cookie_headers(cookie, cookie_name, device_cookie)
+        extra = cookie_headers(cookie, cookie_name, device_cookie) + list(extra_headers or [])
         self._headers(status, "application/json; charset=utf-8", len(raw), extra)
         self.wfile.write(raw)
 
@@ -1221,13 +1274,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch(self, method):
         parsed = urlparse(self.path)
+        self.peer = self.client_address[0] if self.client_address else ""
+        self.forwarded = self.headers.get("X-Forwarded-For", "")
+        self.ip = ratelimit.client_ip(self.peer, self.forwarded)
         try:
             if parsed.path.startswith("/api/"):
+                ratelimit.LIMITER.hit("api_ip", self.ip)
                 self.handle_api(method, parsed.path, parse_qs(parsed.query))
             elif method == "GET":
                 self.serve_static(parsed.path)
             else:
                 raise ApiError(405, "Method not allowed.")
+        except ratelimit.Limited as exc:
+            self.send_json({"error": f"Too many requests. Please wait {exc.retry_after} seconds and try again.", "code": "rate_limited"},
+                           429, extra_headers=[("Retry-After", str(exc.retry_after))])
         except ApiError as exc:
             self.send_json({"error": exc.message, **({"code": exc.code} if exc.code else {})}, exc.status,
                            ("clear", None) if exc.code == "locked" else None)
@@ -1244,6 +1304,8 @@ class Handler(BaseHTTPRequestHandler):
         if not rt:
             raise ApiError(404, "Not found.")
         mt = rt.pattern.match(path)
+        if rt.raw or rt.usage in UPLOAD_USAGE:  # uploads and AI calls: a tighter limit, checked before reading the body
+            ratelimit.LIMITER.hit("upload_ip", self.ip)
         body, raw_body = self.read_body(method, rt.raw)
         cookies = read_cookies(self.headers.get("Cookie"))
         if path.startswith("/api/owner/"):
@@ -1316,6 +1378,7 @@ class Handler(BaseHTTPRequestHandler):
                 if rt.role in ("admin", "teacher") and user["role"] != rt.role:
                     raise ApiError(403, "Your account cannot do that.")
             ctx = Ctx(conn, user, body, query, raw_body, inst)
+            ctx.ip, ctx.peer, ctx.forwarded = self.ip, self.peer, self.forwarded
             ctx.user_agent = self.headers.get("User-Agent", "")
             if new_session:
                 ctx.cookie = ("set", f"{slug}.{new_session}")
@@ -1343,6 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
             if rt.role is not None and (rt.role != "owner" or not owner):
                 raise ApiError(401, "Sign in as the platform owner first.")
             ctx = Ctx(conn, owner, body, query, raw_body)
+            ctx.ip, ctx.peer, ctx.forwarded = self.ip, self.peer, self.forwarded
             try:
                 result = rt.fn(ctx, *mt.groups())
             except (control.ControlError, tenancy.TenancyError) as exc:
@@ -1680,11 +1744,17 @@ def main():
     minutes = float(os.environ.get("PAPER_DESK_REMINDER_MINUTES") or 15)
     if minutes > 0:
         threading.Thread(target=reminder_loop, args=(minutes,), daemon=True, name="reminders").start()
-    print(f"Paper Desk is running at http://{args.host}:{args.port}")
+    print(f"Paper Desk is running at http://{args.host}:{args.port}", flush=True)
+
+    def stop(_signum, _frame):  # systemd stops the service with SIGTERM: finish the requests in progress, then exit
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, stop)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopped.")
+        pass
+    httpd.server_close()
+    print("Stopped.", flush=True)
 
 
 if __name__ == "__main__":

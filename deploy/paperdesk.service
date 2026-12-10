@@ -1,0 +1,43 @@
+# /etc/systemd/system/paperdesk.service (install.sh puts it there)
+[Unit]
+Description=Paper Desk
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=paperdesk
+Group=paperdesk
+WorkingDirectory=/opt/paperdesk
+EnvironmentFile=/etc/paperdesk/env
+ExecStart=/usr/bin/python3 -s /opt/paperdesk/server.py --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+UMask=0077
+
+# The program can write only to its data folder; everything else is read-only or hidden.
+ReadWritePaths=/var/lib/paperdesk
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

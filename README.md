@@ -279,6 +279,25 @@ the same time. Use it for backups and for loading past-year papers instead.
   with `git rm --cached data/paper_desk.db` and change the admin password.
 - For a copy of the database file itself: `python3 tools/backup_export.py --db-copy /safe/place/paper_desk.db`.
 
+**Whole-platform backups** (what the server runs every night, see docs/DEPLOY.md):
+
+- `python3 tools/backup.py` copies every database with SQLite's online backup API (safe while the server runs), plus
+  every institute's pictures and uploads, checks them, packs one archive into `PAPER_DESK_BACKUP_DIR` (default
+  `backups/` next to `data/`), runs `PAPER_DESK_BACKUP_COPY` to copy it off the machine, and keeps the newest archive
+  of each of the last 14 days and 8 weeks. `--verify ARCHIVE` checks an archive.
+- `python3 tools/restore.py ARCHIVE --data DIR [--institute CODE] [--force]` restores everything or one institute.
+  The data it replaces is moved aside, never deleted.
+- `python3 tools/export_institute.py --institute CODE --out CODE.zip` writes one institute's readable export
+  (questions, pictures, papers, exams, people; no passwords). `--full --out DIR` writes its database and files as an
+  archive, to move it to another server.
+
+## Deploying
+
+`sudo bash deploy/install.sh example.com you@example.com` on an Ubuntu server sets up Caddy (HTTPS for the domain and
+every institute's subdomain), the systemd service, `/etc/paperdesk/env` for secrets, and the nightly backup timer.
+The whole guide, including DNS, off-site encrypted copies and a restore drill, is docs/DEPLOY.md.
+`GET /api/health` answers `{"ok": true}` for an uptime monitor.
+
 ## The rules the generator follows
 
 1. **Balance.** Each section's questions are spread over the chosen topics by the priority the teacher
@@ -313,8 +332,10 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
   admin's password, and nothing else inside an institute.
 - Secrets for reminders live only in the environment: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`,
   `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS`; `PAPER_DESK_BASE_URL` makes e-mail links absolute.
-- There is no login rate limit beyond a short delay on wrong passwords (rate limiting comes in phase 8).
-- Back up the whole `data/` folder regularly (`control.db` and every institute's file). Nightly online backups come in phase 8.
+- Requests are rate limited per address (sign-ins also per username), with HTTP 429 and `Retry-After`. The limits
+  are in docs/DEPLOY.md and can be changed with `PAPER_DESK_RATE_<RULE>=<requests>/<seconds>`. Behind a proxy on the
+  same machine, set `PAPER_DESK_TRUST_PROXY=1` so the visitor's address is counted (otherwise `X-Forwarded-For` is ignored).
+- Nightly backups of every file: see below and docs/DEPLOY.md.
 
 ## Files
 
@@ -330,6 +351,8 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     exams.py        exam schedule, sections, submission, assembly, reminders
     printing.py     the first-page template and logo for printed papers
     devices.py      "keep me signed in": rotating, revocable device cookies
+    ratelimit.py    per-address and per-username request limits
+    backups.py      consistent backups of every file, checks, pruning, copying off, restore
     notify.py       in-app notifications, web push, e-mail fallback
     webpush.py      VAPID and RFC 8291 encryption for web push
     imports.py      uploads: typed or scanned PDF, Word, photos; staging, answer keys, review and save
@@ -340,11 +363,14 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     static/         the screens (index.html, app.js, print.html, print.js, owner.html, owner.js, style.css),
                     the app files (manifest.webmanifest, sw.js, icons/)
     tools/          backup_export.py, import_questions.py, migrate_to_institutes.py, library_load.py,
-                    send_reminders.py, vapid_keys.py
-    docs/           PLAN.md (the build plan) and one note per phase
+                    send_reminders.py, vapid_keys.py, backup.py, restore.py, export_institute.py
+    deploy/         install.sh, Caddyfile, nginx.conf.example, systemd units, env.example
+    docs/           PLAN.md (the build plan), DEPLOY.md, and one note per phase
     tests/          python3 -m unittest discover tests
 
 ## Next
+
+- Payments (Razorpay) are not built: licences are extended in the owner panel. docs/DEPLOY.md says how a webhook would plug in.
 
 - A switch of AI provider (Claude Haiku or another model) if the free tier is too tight.
 - Paper history and usage stats, and an optional merge of subject sections into one full paper.

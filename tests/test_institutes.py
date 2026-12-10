@@ -147,6 +147,7 @@ class ServerCase(unittest.TestCase):
     def setUp(self):
         self.data = tempfile.mkdtemp()
         tenancy.configure(self.data)
+        server.ratelimit.LIMITER.reset()  # each test starts with fresh rate-limit counters
         self.today = control.today_ist()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
         self.port = self.httpd.server_address[1]
@@ -295,6 +296,8 @@ class InstituteHttpTests(ServerCase):
     def test_no_route_reads_another_institutes_data(self):
         """Signed in to alpha as teacher and as admin, call every route with ids 1 to 4 (ids repeat across
         institutes, since each file counts from 1). Nothing from beta may come back."""
+        os.environ["PAPER_DESK_RATE_LIMITS"] = "0"  # hundreds of requests: rate limits are tested on their own
+        self.addCleanup(os.environ.pop, "PAPER_DESK_RATE_LIMITS", None)
         seed("alpha", "AAA", self.days(200))
         b = seed("beta", "BBB", self.days(200))
         teacher, admin = self.client(), self.client()
