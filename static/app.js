@@ -378,7 +378,7 @@ function questionCard(ws, q, reload) {
       : h('ul', { class: 'opts' }, q.options.map((o, i) => h('li', { class: letters.has('ABCD'[i]) ? 'correct' : '' },
         h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span'))));
   const detail = h('div', { hidden: true }, choices,
-    q.solution ? h('div', { class: 'small muted', style: 'margin-top:.5rem' }, 'Solution: ', mathText(q.solution, 'span')) : null);
+    solutionNode(q, q.solution_figure_id ? '/api/figures/' + q.solution_figure_id : null));
   const toggle = h('button', { class: 'btn small', type: 'button', onclick: () => {
     detail.hidden = !detail.hidden; toggle.textContent = detail.hidden ? 'Show answer' : 'Hide answer';
   } }, 'Show answer');
@@ -387,7 +387,8 @@ function questionCard(ws, q, reload) {
       q.difficulty_auto ? chip('Gemini', 'ai') : null,
       q.topic_auto && !q.passage_id ? h('span', { class: 'chip ai', title: `Topic chosen by ${q.topic_auto === 2 ? 'Gemini' : 'keyword matching'} (${Math.round((q.topic_confidence || 0) * 100)}% sure)` }, q.topic_auto === 2 ? 'Topic: Gemini' : 'Topic: matched') : null,
       q.source === 'pyq' ? chip(q.source_ref ? 'PYQ: ' + q.source_ref : 'PYQ') : null,
-      q.times_used ? chip('used ' + q.times_used + 'x') : null),
+      q.times_used ? chip('used ' + q.times_used + 'x') : null,
+      q.solution_ai ? unverifiedChip() : null),
     mathText(q.text, 'div', 'q-text'),
     q.qtype === 'matrix' ? matrixNode(q.left, q.right) : null,
     q.figure_id ? h('img', { class: 'fig', src: '/api/figures/' + q.figure_id, alt: 'Figure for this question', loading: 'lazy' }) : null,
@@ -459,7 +460,9 @@ function passageEditForm(ws, q, onSaved) {
 /* ---------- a picture attached to a question ---------- */
 // The teacher takes a photo or picks an image. It is shrunk here (1200 px, JPEG on a white background) and
 // compressed again on the server. Nothing is read from the picture: it is shown as it is.
-function figureControl(ws, initialId, onChange) {
+function figureControl(ws, initialId, onChange, opts) {
+  const o = Object.assign({ label: 'Figure (optional)', noun: 'figure', alt: 'Figure attached to this question',
+    hint: 'A diagram, graph or circuit that the question needs. On a phone "Take a photo" opens the camera.' }, opts || {});
   let id = initialId || null;
   const box = h('div', { class: 'fig-box' });
   const status = h('div', { class: 'small muted', 'aria-live': 'polite' });
@@ -480,23 +483,79 @@ function figureControl(ws, initialId, onChange) {
   const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: pick });
   const picker = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: pick });
   function paint() {
-    put(box, id ? h('img', { class: 'fig', src: '/api/figures/' + id, alt: 'Figure attached to this question' }) : null,
+    put(box, id ? h('img', { class: 'fig', src: '/api/figures/' + id, alt: o.alt }) : null,
       h('div', { class: 'row' },
         h('button', { class: 'btn small', type: 'button', onclick: () => camera.click() }, id ? 'Retake photo' : 'Take a photo'),
         h('button', { class: 'btn small', type: 'button', onclick: () => picker.click() }, id ? 'Choose another image' : 'Choose an image'),
         id ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
           try { if (onChange) await onChange(null); id = null; } catch (err) { toast(err.message, true); }
           paint();
-        } }, 'Remove figure') : null),
+        } }, 'Remove ' + o.noun) : null),
       status, camera, picker);
   }
   paint();
   return {
-    el: h('div', { class: 'field' }, h('label', {}, 'Figure (optional)'), box,
-      h('div', { class: 'hint' }, 'A diagram, graph or circuit that the question needs. On a phone "Take a photo" opens the camera.')),
+    el: h('div', { class: 'field' }, h('label', {}, o.label), box, h('div', { class: 'hint' }, o.hint)),
     get: () => id,
     reset: () => { id = null; paint(); },
   };
+}
+
+/* ---------- a solution: text, an optional picture, and an optional Gemini draft that stays "unverified" ---------- */
+// Gemini never fills a solution in by itself. A draft comes only from the button, is labelled "AI draft,
+// unverified" in the bank, on papers and on answer keys, until the teacher ticks that they checked it.
+let CONFIG = null;
+async function appConfig() {
+  if (!CONFIG) CONFIG = await api('GET', '/api/config');
+  return CONFIG;
+}
+
+function unverifiedChip() {
+  return h('span', { class: 'chip warn', title: 'Written by Gemini and not yet checked by the teacher' }, 'AI draft, unverified');
+}
+
+function solutionField(ws, v, question, opts) {
+  const o = Object.assign({ picture: true, minHeight: null, onPicture: null }, opts || {});
+  const text = h('textarea', { value: v.solution || '', 'aria-label': 'Solution',
+    placeholder: 'Optional: the worked solution, for the answer key and your own view.', style: o.minHeight ? `min-height:${o.minHeight}` : null });
+  let ai = !!v.solution_ai;
+  const checked = h('input', { type: 'checkbox' });
+  const mark = h('div', { class: 'row', style: 'gap:.6rem' }, unverifiedChip(),
+    h('label', { class: 'small' }, checked, ' I checked this solution'));
+  const status = h('span', { class: 'small muted', 'aria-live': 'polite' });
+  const draft = h('button', { class: 'btn small', type: 'button', title: 'Gemini writes a draft from the question text. You check it.', onclick: async () => {
+    const q = question();
+    if (!String(q.text || '').trim()) return toast('Write the question first.', true);
+    if (text.value.trim() && !confirm('Replace the solution you have with a Gemini draft?')) return;
+    draft.disabled = true; status.textContent = 'Gemini is drafting\u2026';
+    try {
+      const r = await api('POST', `/api/ws/${ws.id}/solution-draft`, q);
+      text.value = r.solution; ai = true; checked.checked = false; paint();
+      toast('AI draft added. It stays marked unverified until you tick that you checked it.');
+    } catch (e) { toast(e.message, true); }
+    draft.disabled = false; status.textContent = '';
+  } }, 'Draft with Gemini');
+  function paint() { mark.hidden = !ai || !text.value.trim(); }
+  text.addEventListener('input', paint);
+  paint();
+  draft.hidden = true;
+  appConfig().then((c) => { draft.hidden = !(c.ai && c.ai.enabled); }).catch(() => {});
+  const pic = o.picture ? figureControl(ws, v.solution_figure_id, o.onPicture, { label: 'Solution picture (optional)', noun: 'picture',
+    alt: 'Picture in the solution', hint: 'A diagram that is part of the solution. Shown only on answer keys and to you.' }) : null;
+  return {
+    el: h('div', { class: 'stack', style: 'gap:.4rem' },
+      field('Solution', text), h('div', { class: 'row', style: 'gap:.6rem' }, draft, status), mark, pic ? pic.el : null),
+    get: () => ({ solution: text.value, solution_ai: ai && !checked.checked && !!text.value.trim(),
+      solution_figure_id: pic ? pic.get() : null }),
+    reset: () => { text.value = ''; ai = false; checked.checked = false; if (pic) pic.reset(); paint(); },
+  };
+}
+
+function solutionNode(q, figureUrl) {
+  if (!q.solution && !figureUrl) return null;
+  return h('div', { class: 'small muted solution', style: 'margin-top:.5rem' },
+    h('span', {}, 'Solution: '), q.solution_ai ? unverifiedChip() : null, q.solution ? mathText(q.solution, 'span') : null,
+    figureUrl ? h('img', { class: 'fig', src: figureUrl, alt: 'Picture in the solution', loading: 'lazy' }) : null);
 }
 
 function answerHint(t) {
@@ -522,7 +581,6 @@ function questionForm(ws, q, onSaved) {
   const answer = h('input', { type: 'text', value: v.answer, required: true });
   const answerField = field('Correct answer', answer);
   const hintEl = answerField.querySelector('.hint') || answerField.appendChild(h('div', { class: 'hint' }));
-  const solution = h('textarea', { value: v.solution, placeholder: 'Optional: short worked solution for the answer key.' });
   const preview = h('div', { class: 'preview', 'aria-live': 'polite' });
   const err = h('div', { class: 'error', role: 'alert' });
 
@@ -540,16 +598,18 @@ function questionForm(ws, q, onSaved) {
   sync();
 
   const fig = figureControl(ws, v.figure_id);
+  const sol = solutionField(ws, v, () => ({ qtype: qtype.value, text: text.value, options: opts.map((o) => o.value),
+    left: mx.left(), right: mx.right(), answer: answer.value }));
   const form = h('form', { class: 'stack', onsubmit: async (ev) => {
     ev.preventDefault();
     err.textContent = '';
     const payload = { topic_id: Number(topic.value), qtype: qtype.value, difficulty: diff.value, text: text.value,
-      opt_a: opts[0].value, opt_b: opts[1].value, opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, solution: solution.value, figure_id: fig.get() };
+      opt_a: opts[0].value, opt_b: opts[1].value, opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, figure_id: fig.get(), ...sol.get() };
     if (qtype.value === 'matrix') { payload.left = mx.left(); payload.right = mx.right(); }
     try {
       if (q) await api('PUT', `/api/ws/${ws.id}/questions/${q.id}`, payload);
       else await api('POST', `/api/ws/${ws.id}/questions`, payload);
-      if (!q) { text.value = ''; opts.forEach((o) => { o.value = ''; }); mx.set([], []); answer.value = ''; solution.value = ''; fig.reset(); sync(); text.focus(); }
+      if (!q) { text.value = ''; opts.forEach((o) => { o.value = ''; }); mx.set([], []); answer.value = ''; sol.reset(); fig.reset(); sync(); text.focus(); }
       await refreshWorkspaces();
       onSaved();
     } catch (e) { err.textContent = e.message; }
@@ -558,14 +618,14 @@ function questionForm(ws, q, onSaved) {
   h('div', { class: 'grid2' }, field('Type', qtype), field('Difficulty', diff)),
   inPassage ? null : h('p', { class: 'hint', style: 'margin:-.3rem 0 .9rem' },
     'Auto asks Gemini to read the question and tag it easy, medium or hard. Pick a level to set it yourself.'),
-  field('Question', text), mx.el, optBox, answerField, field('Solution', solution), fig.el, preview, err,
+  field('Question', text), mx.el, optBox, answerField, fig.el, sol.el, preview, err,
   h('button', { class: 'btn primary', type: 'submit' }, q ? 'Save question' : 'Add question'));
   return form;
 }
 
 /* ---------- a paragraph with its questions ---------- */
 // One question inside a paragraph: a type (never matrix), a level, the text, options and the answer.
-function subQuestionEditor(no, onRemove) {
+function subQuestionEditor(ws, no, onRemove) {
   const qtype = h('select', { 'aria-label': 'Type' }, PASSAGE_TYPES.map((k) => h('option', { value: k }, QTYPE[k])));
   const diff = h('select', { 'aria-label': 'Difficulty', value: '2' }, Object.entries(LEVEL).map(([k, l]) => h('option', { value: k }, l)));
   const text = h('textarea', { 'aria-label': 'Question', required: true, style: 'min-height:4rem' });
@@ -573,20 +633,21 @@ function subQuestionEditor(no, onRemove) {
   const optBox = h('div', { class: 'grid2' }, opts.map((o, i) => field('Option ' + 'ABCD'[i], o)));
   const answer = h('input', { type: 'text', required: true, 'aria-label': 'Correct answer' });
   const hint = h('div', { class: 'hint' });
-  const solution = h('textarea', { 'aria-label': 'Solution', style: 'min-height:3rem' });
+  const sol = solutionField(ws, {}, () => ({ qtype: qtype.value, text: text.value, options: opts.map((o) => o.value), answer: answer.value }),
+    { minHeight: '3rem' });
   const sync = () => { optBox.hidden = qtype.value === 'numerical'; hint.textContent = answerHint(qtype.value); };
   qtype.addEventListener('change', sync);
   sync();
   const el = h('div', { class: 'card stack sub-editor' },
     h('div', { class: 'row spread' }, h('strong', { class: 'sub-no' }, 'Question ' + no), onRemove ? h('button', { class: 'btn small danger', type: 'button', onclick: onRemove }, 'Remove') : null),
     h('div', { class: 'grid2' }, field('Type', qtype), field('Difficulty', diff)),
-    field('Question', text), optBox, h('div', {}, field('Correct answer', answer), hint), field('Solution', solution));
+    field('Question', text), optBox, h('div', {}, field('Correct answer', answer), hint), sol.el);
   return {
     el,
     setNo: (n) => { el.querySelector('.sub-no').textContent = 'Question ' + n; },
     get: () => ({ qtype: qtype.value, difficulty: Number(diff.value), text: text.value, opt_a: opts[0].value, opt_b: opts[1].value,
-      opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, solution: solution.value }),
-    clear: () => { [text, answer, solution, ...opts].forEach((i) => { i.value = ''; }); },
+      opt_c: opts[2].value, opt_d: opts[3].value, answer: answer.value, ...sol.get() }),
+    clear: () => { [text, answer, ...opts].forEach((i) => { i.value = ''; }); sol.reset(); },
   };
 }
 
@@ -603,7 +664,7 @@ function passageForm(ws, onSaved) {
   const addBtn = h('button', { class: 'btn small', type: 'button', onclick: () => addSub() }, 'Add another question');
   function renumber() { subs.forEach((s, i) => s.setNo(i + 1)); addBtn.hidden = subs.length >= 6; }
   function addSub() {
-    const sub = subQuestionEditor(subs.length + 1, () => {
+    const sub = subQuestionEditor(ws, subs.length + 1, () => {
       if (subs.length <= 1) return;
       subs.splice(subs.indexOf(sub), 1); sub.el.remove(); renumber();
     });
@@ -681,24 +742,38 @@ async function tabAdd(ws, body) {
 
   function paintPdf(box) {
     const src = sourceFields();
-    const file = h('input', { type: 'file', accept: 'application/pdf,.pdf' });
+    const file = h('input', { type: 'file', accept: 'application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    const forceAi = h('input', { type: 'checkbox' });
+    const forceRow = h('label', { class: 'small', hidden: !aiOn }, forceAi, ' Read this PDF with Gemini even if it has typed text (for layouts the code cannot follow)');
     const ui = readProgress();
-    const go = h('button', { class: 'btn primary', type: 'button', disabled: !aiOn, onclick: async () => {
+    const go = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
       const f = file.files[0];
-      if (!f) return toast('Choose a PDF first.', true);
+      if (!f) return toast('Choose a PDF or Word file first.', true);
+      const name = f.name.toLowerCase();
+      if (name.endsWith('.doc')) return toast('Old .doc files cannot be read. Open it in Word and save it as .docx.', true);
+      const kind = name.endsWith('.docx') ? 'docx' : 'pdf';
       go.disabled = true;
       try {
-        const { batch_id } = await api('POST', `/api/ws/${ws.id}/imports`, Object.assign({ kind: 'pdf', name: f.name }, src.values()));
-        ui.say('Uploading and splitting the PDF\u2026');
+        const { batch_id } = await api('POST', `/api/ws/${ws.id}/imports`, Object.assign({ kind, name: f.name, use_ai: kind === 'pdf' && forceAi.checked }, src.values()));
+        ui.say(kind === 'docx' ? 'Uploading and reading the Word file\u2026' : 'Uploading the PDF and looking for typed text\u2026');
         const info = await uploadFile(`/api/imports/${batch_id}/file`, f);
-        await readChunks(batch_id, info.chunks, [], ui);
+        if (info.reader === 'ai') {
+          if (!aiOn) {
+            toast((info.note || 'This PDF needs Gemini to read it.') + ' Reading pages needs a Gemini key; the upload is kept under Unfinished uploads.', true);
+            go.disabled = false;
+            return render();
+          }
+          if (info.note) ui.say(info.note);
+          await readChunks(batch_id, info.chunks, [], ui);
+        }
         location.hash = `#/ws/${ws.id}/review/${batch_id}`;
       } catch (e) { toast(e.message, true); }
-      go.disabled = !aiOn;
-    } }, 'Read this PDF');
-    box.append(h('div', { class: 'card stack' }, h('h2', {}, 'Upload a PDF'),
-      h('p', { class: 'muted' }, 'Typed or scanned, up to 40 MB. Gemini reads a few pages at a time and copies out each question with its formulas, a suggested topic and a suggested difficulty. You check everything before it enters the bank.'),
-      aiNote, src.el, field('PDF file', file), h('div', {}, go), ui.el));
+      go.disabled = false;
+    } }, 'Read this file');
+    box.append(h('div', { class: 'card stack' }, h('h2', {}, 'Upload a PDF or Word file'),
+      h('p', { class: 'muted' }, 'Up to 40 MB. A typed PDF or a Word (.docx) file is read with code, without AI: numbered questions, options (A) to (D), printed answers and solutions, and an answer key or solutions section at the back matched by question number. Gemini only suggests topics the keywords cannot settle. A scanned PDF is read once by Gemini, which copies the questions and any printed answers and solutions. You check everything before it enters the bank.'),
+      aiOn ? null : h('div', { class: 'banner' }, 'Typed PDFs and Word files work without Gemini. Scanned PDFs and photos need a Gemini key (GEMINI_API_KEY on the server).'),
+      src.el, field('PDF or Word file', file), forceRow, h('div', {}, go), ui.el));
   }
 
   function paintPhoto(box) {
@@ -750,7 +825,7 @@ async function tabAdd(ws, body) {
     const paste = h('textarea', { style: 'font-family:monospace;min-height:7rem', placeholder: 'Or paste CSV rows here' });
     const file = h('input', { type: 'file', accept: '.csv,text/csv', onchange: async (e) => { const f = e.target.files[0]; if (f) paste.value = await f.text(); } });
     box.append(h('div', { class: 'card stack' }, h('h2', {}, 'Import a CSV file'),
-      h('p', { class: 'muted' }, 'Export your sheet from Excel as CSV. Columns: topic, type, question, option_a to option_d, answer, solution, and difficulty if you want to set it yourself. Leave difficulty empty and Gemini tags it. For matrix match questions use type matrix and fill the columns left and right, with the items separated by | and the answer like A-P,Q;B-R. Optional columns source (new or pyq) and source_ref override the choices below. Topic names should match the ones in this subject; when the topic is empty or unknown, a topic is picked from the syllabus, and questions it is not sure about wait in Unsorted on the Questions tab.'),
+      h('p', { class: 'muted' }, 'Export your sheet from Excel as CSV. Columns: topic, type, question, option_a to option_d, answer, solution, and difficulty (easy, medium or hard; empty means medium, and auto asks Gemini). The file is read with code; Gemini is only asked for topics the keywords cannot settle. For matrix match questions use type matrix and fill the columns left and right, with the items separated by | and the answer like A-P,Q;B-R. Optional columns source (new or pyq) and source_ref override the choices below. Topic names should match the ones in this subject; when the topic is empty or unknown, a topic is picked from the syllabus, and questions it is not sure about wait in Unsorted on the Questions tab.'),
       h('a', { href: '/sample_questions.csv', download: 'sample_questions.csv' }, 'Download a sample file'),
       src.el, field('CSV file', file), paste,
       h('div', {}, h('button', { class: 'btn primary', type: 'button', onclick: async () => {
@@ -775,7 +850,7 @@ async function tabAdd(ws, body) {
   }
 
   const choices = [
-    ['pdf', 'Upload a PDF', 'Papers, chapters or a scanned book', paintPdf],
+    ['pdf', 'Upload a PDF or Word file', 'Papers, chapters, a book, typed or scanned', paintPdf],
     ['photo', 'Capture a photo', 'Camera or pictures of pages', paintPhoto],
     ['csv', 'Import a CSV', 'A sheet you already have', paintCsv],
     ['one', 'Type one question', 'Single, multiple, numerical or matrix match', paintOne],
@@ -803,6 +878,30 @@ async function tabAdd(ws, body) {
           } }, 'Discard'))))));
   }
   body.append(panel);
+}
+
+// What reading found: read with code (no AI) or by Gemini, and how many answers came from an answer key.
+function readReport(d) {
+  const r = d.report || {};
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const lines = [];
+  if (d.reader === 'text') {
+    lines.push(`Read with code, without AI: ${plural(r.questions || 0, 'question')} found` +
+      (r.with_answer != null ? `, ${r.with_answer} with an answer, ${r.with_solution} with a solution.` : '.'));
+    if (r.answers_from_key || r.solutions_from_key) {
+      lines.push(`${plural(r.answers_from_key || 0, 'answer')} and ${plural(r.solutions_from_key || 0, 'solution')} were matched from the answer key or solutions section by question number.`);
+    }
+    if (r.answers_unmatched || r.solutions_unmatched) {
+      lines.push(`${(r.answers_unmatched || 0) + (r.solutions_unmatched || 0)} key entries had no question with that number (or the number was repeated), so they were not used.`);
+    }
+    if (r.skipped_images) lines.push(`${plural(r.skipped_images, 'picture')} could not be used (Word drawings or unsupported formats). Attach them by hand where needed.`);
+    lines.push('Gemini was asked only for topics the keywords could not settle.');
+  } else if (d.reader === 'ai') {
+    if (r.note) lines.push(r.note);
+    lines.push('Gemini reads each page once and copies printed answers and solutions; it never writes them itself. Answer-key entries are matched to questions by number.');
+  }
+  if (!lines.length) return null;
+  return h('div', { class: 'banner', style: 'margin:1rem 0' }, lines.map((l) => h('div', {}, l)));
 }
 
 async function tabReview(ws, body, batchId) {
@@ -841,17 +940,19 @@ async function tabReview(ws, body, batchId) {
     const mx = matrixEditor(item, later);
     const answer = h('input', { type: 'text', value: item.answer, 'aria-label': 'Correct answer' });
     const answerNote = h('div', { class: 'hint' });
-    const solution = h('textarea', { 'aria-label': 'Solution', value: item.solution, style: 'min-height:3.5rem' });
     const preview = h('div', { class: 'preview', 'aria-live': 'polite' });
     const pick = inGroup ? null : h('input', { type: 'checkbox', 'aria-label': 'Save this question', checked: !item.duplicate && !!item.answer && !!item.topic_id && !(item.has_figure && !item.figure_id) });
     const err = h('div', { class: 'error', role: 'alert' });
     const fig = inGroup ? null : figureControl(ws, item.figure_id, (figureId) => api('POST', `/api/imports/${d.id}/figure`, { id: item.id, figure_id: figureId }));
     const card = h('article', { class: inGroup ? 'rv sub' : 'rv' });
+    const sol = solutionField(ws, item, () => ({ qtype: qtype.value, text: text.value, options: opts.map((o) => o.value),
+      left: mx.left(), right: mx.right(), answer: answer.value }), { minHeight: '3.5rem',
+      onPicture: (figureId) => api('POST', `/api/imports/${d.id}/figure`, { id: item.id, figure_id: figureId, which: 'solution' }) });
 
     function sync() {
       optBox.hidden = qtype.value === 'numerical' || qtype.value === 'matrix';
       mx.el.hidden = qtype.value !== 'matrix';
-      answerNote.textContent = answer.value.trim() ? answerHint(qtype.value) : 'The pages did not show an answer. Enter it before saving.';
+      answerNote.textContent = answer.value.trim() ? answerHint(qtype.value) : 'The source did not show an answer. Enter it before saving.';
       answerNote.className = answer.value.trim() ? 'hint' : 'hint error';
       put(preview, mathText(text.value || ' '),
         qtype.value === 'matrix' ? matrixNode(mx.left(), mx.right()) : null,
@@ -861,27 +962,32 @@ async function tabReview(ws, body, batchId) {
     qtype.addEventListener('change', sync);
     sync();
 
-    const source = d.kind === 'photos'
+    const source = d.kind === 'docx'
+      ? h('a', { href: `/api/imports/${d.id}/source/0`, download: d.name }, 'Download the Word file')
+      : d.kind === 'photos'
       ? h('a', { href: `/api/imports/${d.id}/source/${item.chunk}`, target: '_blank', rel: 'noopener', class: 'rv-source' },
         h('img', { src: `/api/imports/${d.id}/source/${item.chunk}`, alt: 'Source photo for this question' }))
       : h('a', { href: `/api/imports/${d.id}/source/${item.chunk}`, target: '_blank', rel: 'noopener' }, 'Open the source pages');
     card.append(
       h('div', { class: 'rv-head' }, inGroup ? h('strong', {}, 'Question ' + inGroup) : h('label', { class: 'row', style: 'margin:0;font-weight:600' }, pick, 'Save'),
-        inGroup ? null : chip(item.label), item.duplicate ? chip('Already in the bank', 'warn') : null,
+        inGroup ? null : chip(item.label), item.number ? chip('Q. ' + item.number) : null,
+        item.duplicate ? chip('Already in the bank', 'warn') : null,
+        item.answer && item.answer_from === 'key' ? chip('Answer from the answer key') : null,
+        item.solution && item.solution_from === 'key' ? chip('Solution from the solutions section') : null,
         item.has_figure ? chip('Needs a figure' + (item.figure_note ? ': ' + item.figure_note : ''), 'warn') : null,
         item.difficulty_ai ? chip('Gemini level', 'ai') : null, inGroup ? null : topicChip(item),
         inGroup ? null : h('span', { class: 'small' }, source)),
       h('div', { class: 'rv-grid' }, inGroup ? null : field('Topic', topic), field('Type', qtype), field('Difficulty', diff)),
       field('Question', text), mx.el, optBox,
-      h('div', { class: 'grid2' }, h('div', {}, field('Correct answer', answer), answerNote), field('Solution', solution)),
-      fig ? fig.el : null, preview, err);
-    if (item.has_figure && !inGroup) card.append(h('p', { class: 'hint' }, 'Gemini says this question needs a figure. Attach a picture of it above, or skip the question.'));
+      h('div', {}, field('Correct answer', answer), answerNote),
+      fig ? fig.el : null, sol.el, preview, err);
+    if (item.has_figure && !inGroup) card.append(h('p', { class: 'hint' }, 'This question seems to need a figure. Attach a picture of it above, or skip the question.'));
     return {
       id: item.id, el: card, selected: () => (pick ? pick.checked : true), setError: (m) => { err.textContent = m; card.classList.toggle('bad', !!m); },
       get: () => ({ id: item.id, topic_id: Number(topic.value) || null, qtype: qtype.value, difficulty: Number(diff.value),
         difficulty_ai: item.difficulty_ai && Number(diff.value) === item.difficulty, text: text.value,
         options: opts.map((o) => o.value), left: qtype.value === 'matrix' ? mx.left() : [], right: qtype.value === 'matrix' ? mx.right() : [],
-        answer: answer.value, solution: solution.value, figure_id: fig ? fig.get() : null }),
+        answer: answer.value, figure_id: fig ? fig.get() : null, ...sol.get() }),
       remove: () => { card.remove(); const i = cards.findIndex((c) => c.id === item.id); if (i >= 0) cards.splice(i, 1); },
     };
   }
@@ -971,6 +1077,7 @@ async function tabReview(ws, body, batchId) {
     h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, 'Review: ' + d.name),
       h('p', { class: 'muted', style: 'margin:.2rem 0 0' }, (d.source === 'pyq' ? 'Past-year paper' : 'Your own questions') + (d.source_ref ? ', ' + d.source_ref : '') + '. Nothing is saved until you press Save.')),
     h('a', { class: 'btn small', href: `#/ws/${ws.id}/add` }, 'Back')),
+    readReport(d),
     ...(unread > 0 ? [h('div', { class: 'banner', style: 'margin:1rem 0' }, h('div', { class: 'row spread' },
       h('span', {}, `${unread} part${unread === 1 ? '' : 's'} of this upload ${unread === 1 ? 'has' : 'have'} not been read yet.`),
       h('button', { class: 'btn small', type: 'button', onclick: async (e) => {
@@ -1261,7 +1368,7 @@ function libraryCard(ws, q) {
     q.qtype === 'numerical' || q.qtype === 'matrix' ? h('div', { class: 'answer-line' }, 'Answer: ' + q.answer)
       : h('ul', { class: 'opts' }, q.options.map((o, i) => h('li', { class: letters.has('ABCD'[i]) ? 'correct' : '' },
         h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span')))),
-    q.solution ? h('div', { class: 'small muted', style: 'margin-top:.5rem' }, 'Solution: ', mathText(q.solution, 'span')) : null);
+    solutionNode(q, q.solution_figure_url));
   const options = q.qtype === 'numerical' || q.qtype === 'matrix' ? null : h('ul', { class: 'opts' }, q.options.map((o, i) =>
     h('li', {}, h('span', { class: 'opt-key' }, 'ABCD'[i] + '.'), mathText(o, 'span'))));
   const toggle = h('button', { class: 'btn small', type: 'button', onclick: () => {
@@ -1271,6 +1378,7 @@ function libraryCard(ws, q) {
     h('div', { class: 'q-meta' }, q.passage_id ? chip('Question ' + q.passage_pos) : chip(topicName(ws, q.topic_id) || 'Topic'),
       chip(QTYPE[q.qtype]), chip(LEVEL[q.difficulty]), chip(STATUS[q.status], q.status),
       chip(q.source_ref || q.exams.map((e) => EXAM_SHORT[e] || e).join(', '), 'lib'),
+      q.shift && !(q.source_ref || '').toLowerCase().includes(q.shift.toLowerCase()) ? chip(q.shift, 'lib') : null,
       q.times_used ? chip('used ' + q.times_used + 'x') : null),
     mathText(q.text, 'div', 'q-text'),
     q.qtype === 'matrix' ? matrixNode(q.left, q.right) : null,
@@ -1299,7 +1407,9 @@ async function viewPaper(id) {
   let n = 0;
   function itemNode(it, number, withReplace) {
     const letters = new Set(it.answer.split(','));
-    const ans = h('div', { class: 'answer-line ans', hidden: true }, 'Answer: ' + it.answer);
+    // the solution is for the teacher's view (and the answer key), never on the question paper itself
+    const ans = h('div', { class: 'ans', hidden: true }, h('div', { class: 'answer-line' }, 'Answer: ' + it.answer),
+      isTeacher ? solutionNode(it, it.solution_figure_url) : null);
     return h('div', { class: 'pq' }, h('div', { class: 'pq-no' }, number + '.'),
       h('div', { class: 'pq-body' },
         h('div', { class: 'q-meta' }, chip(it.topic), chip(LEVEL[it.difficulty]), it.part === 'next' ? chip('repeat: topic round restarted', 'set_aside') : null,
@@ -1348,6 +1458,7 @@ async function viewPaper(id) {
       h('p', { class: 'muted' }, `${p.subject}, ${p.batch}. ${p.sections.reduce((s, x) => s + x.items.length, 0)} questions, ${p.total_marks} marks. Draw number ${p.seed}.`)),
     chip(p.status === 'final' ? 'Final' : 'Draft', p.status)),
     p.notes.length ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, p.notes.join(' ')) : null,
+    p.library_hidden ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, 'PYQ library questions in this paper are hidden while the institute\'s licence is not active. They come back when it is renewed.') : null,
     draft ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, 'This is a draft. Replace any question you do not like, then finalize. Questions only count as used once you finalize.') : null,
     h('div', { class: 'row', style: 'margin:1rem 0' },
       draft ? h('button', { class: 'btn primary', type: 'button', onclick: () => finalizeDialog(p) }, 'Finalize paper') : null,

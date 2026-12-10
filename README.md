@@ -92,16 +92,19 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
   Each question has a syllabus topic, the exams whose papers it comes from, and a note such as
   "JEE Main 2024, 27 Jan, shift 1".
 - **Who sees what.** A teacher sees the library questions of their institute's exams in their subject's syllabus
-  topics (the "PYQ library" tab). While the licence is read-only, the library cannot be browsed or drawn on, but
-  papers that already hold library questions still open and print.
+  topics (the "PYQ library" tab). While the licence is read-only, the library cannot be browsed or drawn on.
 - **In papers.** "Also use the PYQ library" on "Make a paper" draws library questions alongside the teacher's own,
   with the same rules: fresh first, no repeat until the topic's round runs out (one round for the bank and library
   together), the same replace and set-aside rules, paragraphs as whole units. A paper item records whether it is a
   bank question or a library question. Which library questions a batch has used is kept in that institute's file
   (`library_usage`), so every batch has its own state. A library question whose text is already in the teacher's
   bank is not drawn twice.
+- **Licence ends, library goes.** When the licence is read-only or locked, library questions are hidden in every
+  paper (old ones included) behind a placeholder, with their answers, solutions and figures; they come back on
+  renewal.
 - **Loading (platform owner).** `python3 tools/library_load.py --file pyq.csv --subject physics --exams JEE_MAIN
-  --ref "JEE Main 2024, 27 Jan, shift 1" --year 2024 [--figures folder]`. CSV columns as for the bank import plus
+  --ref "JEE Main 2024" --year 2024 --shift "27 Jan shift 1" [--figures folder]`. Entries may name a
+  `solution_figure`. CSV columns as for the bank import plus
   `topic` (a topic id from `syllabus/*.txt`, a topic name, or empty to match by keywords; rows the matcher is not
   sure about are refused). Paragraphs are loaded from JSON (see the tool's help). A question already in the library
   is not added again; the new exam is added to its list. `--summary` prints the counts, which the owner panel also
@@ -129,13 +132,22 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
 
 ## Adding questions
 
-"Add questions" opens with five choices: upload a PDF, capture a photo, import a CSV, type one question (including matrix match), or type a paragraph with its questions.
+"Add questions" opens with five choices: upload a PDF or Word file, capture a photo, import a CSV, type one question (including matrix match), or type a paragraph with its questions.
 
-- **PDF.** Typed or scanned, up to 40 MB and 400 pages. The server cuts it into groups of 3 pages and sends
-  each group to Gemini, which copies out every complete question with its formulas as LaTeX, and suggests a
-  topic (from this subject's topic list), a type and a difficulty. A question whose topic is not on the list is
-  matched as described under "Syllabus and topics". Gemini reads the page itself, so a typed
-  PDF and a scan are handled the same way.
+- **Typed PDF and Word (.docx): read with code, no AI.** If a PDF has a text layer, `parsers.py` reads it:
+  numbered questions (`1.`, `Q1.`, `1)`, `(1)`), options `(A)`..`(D)`, `(a)`..`(d)`, `(1)`..`(4)` or `A.`, printed
+  `Ans.` and `Sol.` lines, Column I/II matrix questions, "Paragraph for questions 6 and 7" blocks, and section
+  instructions ("one or more correct"). An **answer key** ("Answer Key", "1. (b) 2. (c) ...", or a
+  `Q.No / Ans` table) and a **solutions section** at the back are matched to questions **by number**; when
+  numbering restarts in each exercise, keys are matched exercise by exercise, and a key entry that cannot be
+  placed without guessing is left out (the review screen says how many). Word files are read the same way,
+  including Word's automatic list numbers, equations (as LaTeX), superscripts, tables and pictures: a picture in a
+  question becomes its figure, a picture in a solution becomes the solution picture. Difficulty starts at medium.
+  Gemini is asked only for topics the keywords cannot settle, with the question text only. A typed PDF whose
+  layout the code cannot follow (too few questions found) goes to Gemini, and a tick box forces Gemini.
+- **Scanned PDF.** A PDF without a usable text layer is cut into groups of 3 pages and Gemini reads each group
+  once, copying every complete question with its formulas as LaTeX, its printed number, any printed answer and
+  solution, and any answer-key entries on the page; those are matched by number across the whole upload.
 - **Photo.** On a phone the first button opens the camera. Pictures are shrunk to 1800 px in the browser
   before upload. One photo per page works best: flat, well lit, edges in view.
 - **Matrix and paragraphs from PDFs and photos.** Gemini is told to copy matrix questions with both columns and
@@ -156,6 +168,13 @@ Limits to know about:
 - **Figures are attached by hand.** Gemini only flags a question that needs a diagram ("Needs a figure"); it
   does not find or cut out the diagram. See Figures below.
 - **Always check formulas and options.** Gemini can misread a scan; the review step exists for that.
+- **Solutions are never invented.** Imports keep only printed solutions. In the question form, "Draft with
+  Gemini" (shown when a key is set) writes a draft from the question text; it is labelled **"AI draft,
+  unverified"** in the form, the bank, the teacher's paper view and the printed answer key until the teacher ticks
+  "I checked this solution". A solution (text and an optional picture) is shown only on answer keys and to the
+  teacher, never on the question paper.
+- **CSV** is read with code too: an empty difficulty means medium; `auto` asks Gemini. Optional columns
+  `solution_figure` and `solution_unverified` round-trip the export.
 - **Free tier.** Gemini's free tier has per-minute and per-day limits, and Google may use free-tier content to
   improve its products (check the current terms). When the per-minute limit is hit, the screen waits 30
   seconds and retries up to 4 times. Switching to a paid key later needs no code change.
@@ -234,7 +253,8 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     syllabus.py     the master syllabus: parsing, data/syllabus.db, syncing institutes, topic matching
     library.py      the shared PYQ library: read-only attach, pools and usage per workspace, loading
     syllabus/       the master syllabus files and SOURCES.md
-    imports.py      uploads: PDF splitting, staging, review and save
+    imports.py      uploads: typed or scanned PDF, Word, photos; staging, answer keys, review and save
+    parsers.py      reading typed PDFs, Word files and text without AI; answer keys matched by number
     figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
@@ -245,5 +265,5 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
 
 ## Next
 
-- Word (.docx) uploads, and a switch of AI provider (Claude Haiku or another model) if the free tier is too tight.
+- A switch of AI provider (Claude Haiku or another model) if the free tier is too tight.
 - Paper history and usage stats, and an optional merge of subject sections into one full paper.

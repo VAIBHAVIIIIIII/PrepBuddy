@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS questions (
     opt_d TEXT NOT NULL DEFAULT '',
     answer TEXT NOT NULL DEFAULT '',
     solution TEXT NOT NULL DEFAULT '',
+    -- a picture that is part of the solution (shown with the solution: answer keys and the teacher's view)
+    solution_figure_id INTEGER REFERENCES figures(id) ON DELETE SET NULL,
+    -- 1 = the solution is a Gemini draft that the teacher has not checked yet (always labelled "unverified")
+    solution_ai INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'fresh' CHECK (status IN ('fresh', 'used', 'set_aside')),
     aside_count INTEGER NOT NULL DEFAULT 0,
     times_used INTEGER NOT NULL DEFAULT 0,
@@ -164,14 +168,20 @@ CREATE TABLE IF NOT EXISTS figures (
 CREATE TABLE IF NOT EXISTS import_batches (
     id INTEGER PRIMARY KEY,
     workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('pdf', 'photos')),
+    kind TEXT NOT NULL CHECK (kind IN ('pdf', 'photos', 'docx')),
     name TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'new',
     source_ref TEXT NOT NULL DEFAULT '',
     pages INTEGER NOT NULL DEFAULT 0,
     chunks INTEGER NOT NULL DEFAULT 0,
     done_chunks TEXT NOT NULL DEFAULT '[]',
-    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
+    -- how the file is read: 'auto' (decided on upload), 'text' (with code, no AI) or 'ai' (Gemini reads the pages)
+    reader TEXT NOT NULL DEFAULT 'ai',
+    -- answer key and solution entries Gemini found on scanned pages: [{"number", "answer", "solution"}]
+    answer_key TEXT NOT NULL DEFAULT '[]',
+    -- what reading found (counts of questions, answers from the key, ...), for the review screen
+    report TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS staged_questions (
     id INTEGER PRIMARY KEY,
@@ -350,6 +360,33 @@ def migrate(conn):
                      "SELECT id, paper_id, section_idx, pos, question_id, topic_id, part FROM paper_items_old")
         conn.execute("DROP TABLE paper_items_old")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_paper ON paper_items (paper_id)")
+    # phase 4: solution pictures, unverified AI drafts, Word uploads and reading without AI
+    q_cols = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
+    if "solution_figure_id" not in q_cols:
+        conn.execute("ALTER TABLE questions ADD COLUMN solution_figure_id INTEGER REFERENCES figures(id) ON DELETE SET NULL")
+    if "solution_ai" not in q_cols:
+        conn.execute("ALTER TABLE questions ADD COLUMN solution_ai INTEGER NOT NULL DEFAULT 0")
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'import_batches'").fetchone()[0]
+    if "'docx'" not in sql:  # the kind CHECK must allow Word files: rebuild the table, keeping ids
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            create = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS import_batches"):]
+            create = create[:create.index(");") + 2].replace("import_batches", "import_batches_new", 1)
+            old_cols = [r["name"] for r in conn.execute("PRAGMA table_info(import_batches)")]
+            conn.execute(create)
+            cols = ", ".join(old_cols)
+            conn.execute(f"INSERT INTO import_batches_new ({cols}) SELECT {cols} FROM import_batches")
+            conn.execute("DROP TABLE import_batches")
+            conn.execute("ALTER TABLE import_batches_new RENAME TO import_batches")
+            conn.commit()
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
+    batch_cols = {row["name"] for row in conn.execute("PRAGMA table_info(import_batches)")}
+    for col, ddl in (("reader", "TEXT NOT NULL DEFAULT 'ai'"), ("answer_key", "TEXT NOT NULL DEFAULT '[]'"),
+                     ("report", "TEXT NOT NULL DEFAULT '{}'")):
+        if col not in batch_cols:
+            conn.execute(f"ALTER TABLE import_batches ADD COLUMN {col} {ddl}")
 
 
 def init_db(conn, admin_username="admin", admin_password=None, admin_name="Administrator", create_admin=True):

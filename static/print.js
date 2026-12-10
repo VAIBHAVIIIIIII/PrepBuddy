@@ -64,7 +64,7 @@
           group = null; groupId = null;
           box.append(questionNode(it, n));
         }
-        keyRows.push({ no: n, answer: it.answer, solution: it.solution });
+        keyRows.push({ no: n, answer: it.answer, solution: it.solution, figure: it.solution_figure_url, ai: it.solution_ai });
       }
       page.append(box);
     }
@@ -76,7 +76,8 @@
           h('thead', {}, h('tr', {}, head.map((t) => h('th', {}, t)))),
           h('tbody', {}, keyRows.map((r) => h('tr', {},
             h('td', {}, r.no), h('td', {}, r.answer),
-            state.solutions ? h('td', {}, mathText(r.solution || '')) : null))))));
+            state.solutions ? h('td', {}, r.ai && r.solution ? h('em', { class: 'unverified' }, '[AI draft, unverified] ') : null,
+              mathText(r.solution || ''), r.figure ? h('img', { class: 'fig', src: r.figure, alt: 'Picture in the solution to question ' + r.no }) : null) : null))))));
     }
   }
   draw();

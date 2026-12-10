@@ -7,12 +7,13 @@
 
 CSV columns: the bank's import columns (type, difficulty, question, option_a..option_d, answer, solution, left,
 right, figure) plus topic (a topic id from syllabus/*.txt, a topic name, or "Chapter / Topic"; empty = matched from
-the text, and refused if the keywords are not sure), and optionally subject, exams, year, source_ref. Difficulty is
+the text, and refused if the keywords are not sure), and optionally subject, exams, year, shift, source_ref, solution_figure. Difficulty is
 required (no Gemini here). Paragraphs need JSON.
 
 JSON: a list (or {"questions": [...]}) of entries. A single question uses the same names as the CSV (or "qtype",
 "text", "options": [4]). A paragraph is {"text": ..., "topic": ..., "questions": [...], "figure": ...}.
-Entries may carry subject, exams, year and source_ref; the command-line values are the defaults.
+Entries may carry subject, exams, year, shift and source_ref; the command-line values are the defaults. An entry
+may also name a solution_figure (a picture that is part of its printed solution), from the --figures folder.
 
 A question already in the library (same subject and text) is not added twice; its exam list is widened instead.
 Institutes read the file read-only and never get a copy. Back the file up with the rest of data/.
@@ -51,6 +52,7 @@ def main(argv=None):
     parser.add_argument("--exams", help="exam codes, e.g. JEE_MAIN or JEE_MAIN,MHT_CET (default for every row)")
     parser.add_argument("--ref", default="", help='where the questions come from, e.g. "JEE Main 2024, 27 Jan, shift 1"')
     parser.add_argument("--year", help="year of the paper")
+    parser.add_argument("--shift", default="", help='the sitting, e.g. "27 Jan shift 1"')
     parser.add_argument("--figures", help="folder with the figure files named in the figure column")
     parser.add_argument("--library", help="library file (default data/library.db)")
     parser.add_argument("--data", help="data folder (default PAPER_DESK_DATA or ./data)")
@@ -62,7 +64,8 @@ def main(argv=None):
         print(json.dumps(library.summary(args.library), indent=2))
         return 0
     try:
-        defaults = {"subject": args.subject, "exams": library.parse_exams(args.exams), "source_ref": args.ref, "year": args.year}
+        defaults = {"subject": args.subject, "exams": library.parse_exams(args.exams), "source_ref": args.ref, "year": args.year,
+                    "shift": args.shift}
     except library.LibraryError as exc:
         parser.error(str(exc))
     conn = library.open_rw(args.library)

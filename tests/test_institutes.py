@@ -61,7 +61,8 @@ def seed(slug, mark, valid_until, exams=("JEE_MAIN",)):
                 engine.add_question(conn, ws, {"topic_id": t, "qtype": "mcq_single", "difficulty": 1 + i % 3,
                                                "text": f"Question {mark} {t}-{i}", "opt_a": f"opt {mark}", "opt_b": "b",
                                                "opt_c": "c", "opt_d": "d", "answer": "A", "solution": f"Solution {mark}",
-                                               "figure_id": fig if i == 0 else None})
+                                               "figure_id": fig if i == 0 else None,
+                                               "solution_figure_id": fig if i == 1 else None})
             for i in range(6):
                 engine.add_question(conn, ws, {"topic_id": t, "qtype": "numerical", "difficulty": 1 + i % 3,
                                                "text": f"Numeric {mark} {t}-{i}", "answer": str(i)})
@@ -291,7 +292,7 @@ class InstituteHttpTests(ServerCase):
         for rt in sorted(server.ROUTES, key=lambda r: order[r.method]):
             pattern = rt.pattern.pattern.strip("^$")
             for ident in ("1", "2", "3", "4"):
-                path = pattern.replace(r"(\d+)", ident).replace(server.OWNER_SLUG, "beta").replace("([qp])", "q").replace("\\", "")
+                path = pattern.replace(r"(\d+)", ident).replace(server.OWNER_SLUG, "beta").replace("([qps])", "q").replace("\\", "")
                 for c in (teacher, admin):
                     raw = b"\x89PNG\r\n\x1a\n" + b"\0" * 64 if rt.raw else None
                     body = {"item_id": int(ident), "chunk": 0, "id": int(ident), "ids": [int(ident)], "kind": "photos",

@@ -17,7 +17,8 @@ import engine
 import figures
 
 COLUMNS = ["topic", "type", "difficulty", "question", "option_a", "option_b", "option_c", "option_d",
-           "answer", "solution", "source", "source_ref", "figure", "left", "right"]
+           "answer", "solution", "source", "source_ref", "figure", "left", "right", "solution_figure",
+           "solution_unverified"]
 LEVEL = {1: "easy", 2: "medium", 3: "hard"}
 
 
@@ -49,13 +50,14 @@ def copy_figure(conn, fig_id, out_dir):
     return name
 
 
-def question_entry(r, figure_name):
+def question_entry(r, figure_name, solution_figure=""):
     left, right = engine.matrix_parts(r["extra"])
     return {"topic": r["topic"], "type": r["qtype"], "difficulty": LEVEL[r["difficulty"]],
             "difficulty_by_ai": bool(r["difficulty_auto"]), "question": r["text"],
             "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]], "left": left, "right": right,
             "answer": r["answer"], "solution": r["solution"], "source": r["source"], "source_ref": r["source_ref"],
-            "figure": figure_name, "state": r["status"], "times_used": r["times_used"]}
+            "figure": figure_name, "solution_figure": solution_figure, "solution_unverified": bool(r["solution_ai"]),
+            "state": r["status"], "times_used": r["times_used"]}
 
 
 def export_all(conn, out_dir, only_ws=None):
@@ -66,6 +68,7 @@ def export_all(conn, out_dir, only_ws=None):
     for ws in workspace_rows(conn, only_ws):
         rows = questions_of(conn, ws["id"])
         figure_names = {r["id"]: copy_figure(conn, r["figure_id"], out_dir) for r in rows}
+        solution_names = {r["id"]: copy_figure(conn, r["solution_figure_id"], out_dir) for r in rows}
         singles = [r for r in rows if r["passage_id"] is None]
         paragraphs = []
         for p in conn.execute("SELECT p.id, p.text, p.figure_id, t.name AS topic FROM passages p JOIN topics t ON t.id = p.topic_id "
@@ -73,9 +76,9 @@ def export_all(conn, out_dir, only_ws=None):
             members = [r for r in rows if r["passage_id"] == p["id"]]
             members.sort(key=lambda r: (r["passage_pos"], r["id"]))
             paragraphs.append({"topic": p["topic"], "text": p["text"], "figure": copy_figure(conn, p["figure_id"], out_dir),
-                               "questions": [question_entry(r, "") for r in members]})
+                               "questions": [question_entry(r, "", solution_names[r["id"]]) for r in members]})
         everything.append({"subject": ws["subject"], "batch": ws["batch"], "teacher": ws["teacher"],
-                           "questions": [question_entry(r, figure_names[r["id"]]) for r in singles], "paragraphs": paragraphs})
+                           "questions": [question_entry(r, figure_names[r["id"]], solution_names[r["id"]]) for r in singles], "paragraphs": paragraphs})
         name = re.sub(r"[^A-Za-z0-9]+", "_", f"{ws['subject']}_{ws['batch']}").strip("_")
         path = os.path.join(out_dir, f"questions_{name}.csv")
         with open(path, "w", newline="", encoding="utf-8") as fh:
@@ -85,7 +88,8 @@ def export_all(conn, out_dir, only_ws=None):
                 left, right = engine.matrix_parts(r["extra"])
                 writer.writerow([r["topic"], r["qtype"], LEVEL[r["difficulty"]], r["text"], r["opt_a"], r["opt_b"],
                                  r["opt_c"], r["opt_d"], r["answer"], r["solution"], r["source"], r["source_ref"],
-                                 figure_names[r["id"]], "|".join(left), "|".join(right)])
+                                 figure_names[r["id"]], "|".join(left), "|".join(right), solution_names[r["id"]],
+                                 1 if r["solution_ai"] else ""])
         written.append(path)
     path = os.path.join(out_dir, "questions.json")
     with open(path, "w", encoding="utf-8") as fh:

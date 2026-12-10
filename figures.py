@@ -116,11 +116,11 @@ def purge_orphans(conn, min_age_days=2):
     """Delete figures that no question and no waiting upload refers to (left behind by skipped work)."""
     import json
     used = {r[0] for r in conn.execute("SELECT figure_id FROM questions WHERE figure_id IS NOT NULL")}
+    used |= {r[0] for r in conn.execute("SELECT solution_figure_id FROM questions WHERE solution_figure_id IS NOT NULL")}
     used |= {r[0] for r in conn.execute("SELECT figure_id FROM passages WHERE figure_id IS NOT NULL")}
     for r in conn.execute("SELECT data FROM staged_questions WHERE status = 'pending'"):
-        fid = json.loads(r[0]).get("figure_id")
-        if fid:
-            used.add(fid)
+        data = json.loads(r[0])
+        used |= {data.get(k) for k in ("figure_id", "solution_figure_id") if data.get(k)}
     cutoff = time.time() - min_age_days * 86400
     removed = 0
     for r in conn.execute("SELECT id, workspace_id, ext, created_at FROM figures").fetchall():

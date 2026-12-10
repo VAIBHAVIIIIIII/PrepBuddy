@@ -194,7 +194,12 @@ Rules:
 - answer: fill it only when the page itself shows the correct answer (an answer key, a marked option, a printed
   solution). Use letters like "B" or "A,C" for MCQs and a plain number for numerical questions. Otherwise use "".
   Never solve a question yourself to fill the answer in.
-- solution: the short printed solution if the page has one, otherwise "".
+- solution: the printed solution if the page has one, copied faithfully, otherwise "". Never write a solution
+  yourself.
+- number: the question number printed on the page (such as "12"), or "" if none is printed.
+- answer_key: when the page shows an answer key or a solutions section (often at the back of a book), list its
+  entries by question number, like {"number":"12","answer":"B","solution":""}. Copy what is printed; never
+  work an answer out. Use [] when the page has none.
 - topic: choose exactly one name from the allowed topics in the prompt and copy it exactly. Use "" if none fits.
 - difficulty: easy, medium or hard, judged for a well-prepared JEE aspirant: easy is one direct step, medium is two
   or three steps, hard combines several concepts or has a trap.
@@ -208,7 +213,7 @@ Allowed topics:
 {topics}
 
 Copy every complete question on the attached pages. Reply with JSON only, in this shape:
-{{"questions":[{{"text":"","type":"mcq_single","options":["","","",""],"answer":"","solution":"","topic":"","difficulty":"medium","has_figure":false,"figure_note":"","left":[],"right":[],"passage_key":"","passage":""}}]}}"""
+{{"questions":[{{"number":"","text":"","type":"mcq_single","options":["","","",""],"answer":"","solution":"","topic":"","difficulty":"medium","has_figure":false,"figure_note":"","left":[],"right":[],"passage_key":"","passage":""}}],"answer_key":[{{"number":"","answer":"","solution":""}}]}}"""
 
 
 def _salvage_questions(text):
@@ -261,19 +266,78 @@ def parse_extracted(text):
             "right": [str(v).strip() for v in row.get("right") or [] if str(v).strip()][:6] if isinstance(row.get("right"), list) else [],
             "passage_key": str(row.get("passage_key") or "").strip()[:40],
             "passage": str(row.get("passage") or "").strip(),
+            "number": _number(row.get("number")),
         })
     return out
 
 
+def _number(value):
+    m = re.search(r"\d{1,4}", str(value or ""))
+    return str(int(m.group(0))) if m else ""
+
+
+def parse_answer_key(text):
+    """The answer_key entries of an extraction reply: [{number, answer, solution}] (only numbered ones)."""
+    try:
+        data = json.loads(_json_blob(text))
+    except ValueError:
+        return []
+    rows = data.get("answer_key") if isinstance(data, dict) else None
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not _number(row.get("number")):
+            continue
+        answer, solution = str(row.get("answer") or "").strip()[:60], str(row.get("solution") or "").strip()
+        if answer or solution:
+            out.append({"number": _number(row.get("number")), "answer": answer, "solution": solution})
+    return out
+
+
 def extract_questions(subject, topics, mime, data):
-    """Read one PDF chunk or photo and return the questions on it (see parse_extracted)."""
+    """Read one PDF chunk or photo (vision, once): {"questions": [...] (see parse_extracted), "answer_key": [...]}."""
     if not enabled():
         raise AiError("No Gemini API key is set. Add GEMINI_API_KEY to this deployment.")
     prompt = PROMPT_EXTRACT.format(subject=subject or "the subject",
                                    topics="\n".join("- " + t for t in topics) or "- (none)")
     inline = {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}
     text = _call(prompt, system=SYSTEM_EXTRACT, inline=inline, timeout=EXTRACT_TIMEOUT, max_tokens=EXTRACT_MAX_TOKENS)
-    return parse_extracted(text)
+    return {"questions": parse_extracted(text), "answer_key": parse_answer_key(text)}
+
+
+# ----------------------------------------------------------------------------------------------
+# Solution drafts: only when a teacher asks, text only, always returned as unverified.
+# ----------------------------------------------------------------------------------------------
+
+DRAFT_SYSTEM = """You write a short worked solution for an Indian entrance-exam question (JEE, NEET, MHT CET) as a
+draft that a teacher will check. Work step by step, briefly. Write mathematics in LaTeX between single dollar
+signs. If the question cannot be solved from the text (a figure is missing, data is missing), say so in one line
+instead of guessing. Reply with JSON only: {"solution": "...", "answer": "..."}"""
+
+
+def draft_solution(subject, question):
+    """question: {qtype, text, options, left, right, answer}. Returns {"solution", "answer"}; the caller must label
+    it unverified. Text only."""
+    if not enabled():
+        raise AiError("No Gemini API key is set. Add GEMINI_API_KEY to this deployment.")
+    parts = [f"Subject: {subject}", f"Type: {QTYPE_LABEL.get(question.get('qtype'), question.get('qtype'))}",
+             "Question: " + str(question.get("text") or "").strip()[:4000]]
+    for letter, opt in zip("ABCD", question.get("options") or []):
+        if str(opt).strip():
+            parts.append(f"({letter}) {str(opt).strip()[:500]}")
+    if question.get("left"):
+        parts.append("Column I: " + " | ".join(map(str, question["left"]))[:1500])
+        parts.append("Column II: " + " | ".join(map(str, question.get("right") or []))[:1500])
+    if str(question.get("answer") or "").strip():
+        parts.append("The key gives the answer: " + str(question["answer"]).strip()[:60] + ". Explain how to reach it.")
+    text = _call("\n".join(parts), system=DRAFT_SYSTEM, max_tokens=2048)
+    try:
+        data = json.loads(_json_blob(text))
+    except ValueError:
+        data = {"solution": (text or "").strip()}
+    solution = str((data or {}).get("solution") or "").strip() if isinstance(data, dict) else ""
+    if not solution:
+        raise AiError("Gemini gave no solution. Try again or write it yourself.")
+    return {"solution": solution[:6000], "answer": str(data.get("answer") or "").strip()[:60]}
 
 
 # ----------------------------------------------------------------------------------------------

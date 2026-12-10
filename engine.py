@@ -142,7 +142,8 @@ def clean_question(conn, ws, data, allow_auto=False, in_passage=False, allow_no_
         trow = check_topic(conn, ws, topic, keep_topic)
         topic_id, topic_name = trow["id"], trow["name"]
     out.update(topic_id=topic_id, topic_name=topic_name, topic_auto=0, topic_confidence=None,
-               figure_id=figures.check_owned(conn, data.get("figure_id"), ws["id"]))
+               figure_id=figures.check_owned(conn, data.get("figure_id"), ws["id"]),
+               solution_figure_id=figures.check_owned(conn, data.get("solution_figure_id"), ws["id"]))
     return out
 
 
@@ -165,6 +166,8 @@ def clean_fields(data, allow_auto=False, in_passage=False):
     out = {"qtype": qtype, "difficulty": difficulty, "difficulty_auto": 1 if auto else 0, "text": text,
            "text_key": text_key(text), "extra": "", "solution": (data.get("solution") or "").strip(),
            "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": ""}
+    # an AI-drafted solution stays marked unverified until the teacher ticks that they checked it
+    out["solution_ai"] = 1 if out["solution"] and _truthy(data.get("solution_ai")) else 0
     answer = str(data.get("answer") or "").strip()
     if qtype in ("mcq_single", "mcq_multi"):
         for letter in "abcd":
@@ -194,6 +197,10 @@ def clean_fields(data, allow_auto=False, in_passage=False):
     return out
 
 
+def _truthy(value):
+    return value is True or str(value).strip().lower() in ("1", "true", "yes", "y", "ai", "draft")
+
+
 def ai_tag(ws, questions):
     """Ask Gemini for a difficulty for each cleaned question. Returns levels in order."""
     if not ai.enabled():
@@ -211,12 +218,13 @@ def _insert_question(conn, ws_id, q):
         cur = conn.execute(
             """INSERT INTO questions (workspace_id, topic_id, qtype, difficulty, difficulty_auto, text, text_key,
                opt_a, opt_b, opt_c, opt_d, answer, solution, source, source_ref, figure_id,
-               extra, passage_id, passage_pos, topic_auto, topic_confidence)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               extra, passage_id, passage_pos, topic_auto, topic_confidence, solution_figure_id, solution_ai)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], q["text_key"],
              q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"],
              "pyq" if q.get("source") == "pyq" else "new", str(q.get("source_ref") or "")[:200], q.get("figure_id"),
-             q["extra"], q.get("passage_id"), q.get("passage_pos", 0), q.get("topic_auto", 0), q.get("topic_confidence")))
+             q["extra"], q.get("passage_id"), q.get("passage_pos", 0), q.get("topic_auto", 0), q.get("topic_confidence"),
+             q.get("solution_figure_id"), q.get("solution_ai", 0)))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("This question is already in the bank.")
@@ -254,10 +262,10 @@ def update_question(conn, ws_id, qid, data):
         conn.execute(
             """UPDATE questions SET topic_id=?, qtype=?, difficulty=?, difficulty_auto=?, text=?, text_key=?,
                opt_a=?, opt_b=?, opt_c=?, opt_d=?, answer=?, solution=?, figure_id=?, extra=?, topic_auto=?,
-               topic_confidence=? WHERE id=?""",
+               topic_confidence=?, solution_figure_id=?, solution_ai=? WHERE id=?""",
             (q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], q["text_key"],
              q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["figure_id"], q["extra"],
-             q["topic_auto"], q["topic_confidence"], qid))
+             q["topic_auto"], q["topic_confidence"], q["solution_figure_id"], q["solution_ai"], qid))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("Another question in the bank has the same text.")
@@ -398,6 +406,9 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
     override the defaults given here. An optional figure column names an image file inside figures_dir (the
     backup export writes these). Matrix questions use type matrix and the columns left and right, each a list
     of items separated by | (the answer looks like A-P,Q;B-R). Paragraphs are added from the screen, not by CSV.
+    A CSV is read with code: an empty difficulty means medium (Gemini tags difficulty only when a row says
+    'auto'), and Gemini is asked only for topics the keywords cannot settle. Optional columns solution_figure (an
+    image file in figures_dir) and solution_unverified (1 for an AI draft nobody has checked).
     Returns {added, errors:[{row, error}]}. Each row is independent."""
     ws = workspace_row(conn, ws_id)
     reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
@@ -412,8 +423,9 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
     for number, row in enumerate(reader, start=2):
         if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
             continue
-        data = {"topic": get(row, "topic"), "qtype": get(row, "type"), "difficulty": get(row, "difficulty"),
+        data = {"topic": get(row, "topic"), "qtype": get(row, "type"), "difficulty": get(row, "difficulty") or "medium",
                 "text": get(row, "question"), "answer": get(row, "answer"), "solution": get(row, "solution"),
+                "solution_ai": get(row, "solution_unverified"),
                 "opt_a": get(row, "option_a"), "opt_b": get(row, "option_b"),
                 "opt_c": get(row, "option_c"), "opt_d": get(row, "option_d"),
                 "left": [s for s in get(row, "left").split("|")], "right": [s for s in get(row, "right").split("|")]}
@@ -422,13 +434,14 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
             row_source = get(row, "source").lower()
             q["source"] = "pyq" if (row_source or source) == "pyq" else "new"
             q["source_ref"] = get(row, "source_ref") or source_ref
-            figure_name = get(row, "figure")
-            if figure_name and figures_dir:
-                try:
-                    with open(os.path.join(figures_dir, os.path.basename(figure_name)), "rb") as fh:
-                        q["figure_id"] = figures.store_figure(conn, ws_id, fh.read())
-                except OSError:
-                    raise EngineError(f"The figure file '{figure_name}' was not found.")
+            for column, field in (("figure", "figure_id"), ("solution_figure", "solution_figure_id")):
+                figure_name = get(row, column)
+                if figure_name and figures_dir:
+                    try:
+                        with open(os.path.join(figures_dir, os.path.basename(figure_name)), "rb") as fh:
+                            q[field] = figures.store_figure(conn, ws_id, fh.read())
+                    except OSError:
+                        raise EngineError(f"The figure file '{figure_name}' was not found.")
             pending.append((number, q))
         except EngineError as exc:
             errors.append({"row": number, "error": str(exc)})
@@ -443,7 +456,7 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
             q["topic_confidence"] = tag["confidence"]
             q["topic_name"] = conn.execute("SELECT name FROM topics WHERE id = ?", (tag["topic_id"],)).fetchone()[0]
 
-    # One Gemini pass for every row whose difficulty column was empty or 'auto'.
+    # One Gemini pass for every row whose difficulty column says 'auto'.
     need_ai = [(number, q) for number, q in pending if q["difficulty"] is None]
     if need_ai:
         if not ai.enabled():
@@ -485,6 +498,7 @@ def restore_workspace(conn, ws_id, entry, figures_dir=None):
         options = list(q.get("options") or []) + [""] * 4
         return {"topic": q.get("topic"), "topic_id": topic_id, "qtype": q.get("type"), "difficulty": q.get("difficulty"),
                 "text": q.get("question"), "answer": q.get("answer"), "solution": q.get("solution"),
+                "solution_ai": q.get("solution_unverified"), "solution_figure_id": figure(q.get("solution_figure")),
                 "opt_a": options[0], "opt_b": options[1], "opt_c": options[2], "opt_d": options[3],
                 "left": q.get("left"), "right": q.get("right"), "difficulty_ai": q.get("difficulty_by_ai")}
 
@@ -1033,9 +1047,13 @@ def discard_paper(conn, paper_id):
 # ----------------------------------------------------------------------------------------------
 
 MISSING_LIBRARY_TEXT = "(This PYQ library question is not available right now.)"
+HIDDEN_LIBRARY_TEXT = "(PYQ library question: hidden while the institute's licence is not active.)"
 
 
-def paper_detail(conn, paper_id):
+def paper_detail(conn, paper_id, library_visible=True):
+    """A paper with its questions. library_visible False (the licence is read-only or locked) hides every PYQ
+    library question, its figures, answer and solution behind a placeholder: library content is only lent while
+    the licence is active."""
     paper = conn.execute(
         """SELECT p.*, w.teacher_id, s.name AS subject_name, b.name AS batch_name
            FROM papers p JOIN workspaces w ON w.id = p.workspace_id
@@ -1058,12 +1076,14 @@ def paper_detail(conn, paper_id):
                 passages[pref] = {"text": p["text"], "figure_id": p["figure_id"],
                                   "figure_url": f"/api/figures/{p['figure_id']}" if p["figure_id"] else None}
             figure_url = f"/api/figures/{r['figure_id']}" if r["figure_id"] else None
+            solution_figure_url = f"/api/figures/{r['solution_figure_id']}" if r["solution_figure_id"] else None
             source_ref = r["source_ref"] if r["source"] == "pyq" else ""
-            topic, qid = r["topic"], r["id"]
+            topic, qid, solution_ai = r["topic"], r["id"], bool(r["solution_ai"])
         else:
-            r = library.question(conn, it["lib_qid"])
-            if r is None:  # the library file is missing: show a placeholder rather than fail
-                r = {"qtype": "numerical", "difficulty": 2, "text": MISSING_LIBRARY_TEXT, "figure": "", "opt_a": "", "opt_b": "",
+            r = library.question(conn, it["lib_qid"]) if library_visible else None
+            if r is None:  # hidden (licence) or the library file is missing: a placeholder rather than a failure
+                r = {"qtype": "numerical", "difficulty": 2, "figure": "", "opt_a": "", "opt_b": "",
+                     "text": MISSING_LIBRARY_TEXT if library_visible else HIDDEN_LIBRARY_TEXT,
                      "opt_c": "", "opt_d": "", "extra": "", "passage_id": None, "answer": "", "solution": "", "source_ref": ""}
             pref = -r["passage_id"] if r["passage_id"] else None
             if pref and pref not in passages:
@@ -1071,7 +1091,11 @@ def paper_detail(conn, paper_id):
                 passages[pref] = {"text": p["text"], "figure_id": None,
                                   "figure_url": f"/api/library/figures/p{-pref}" if p["figure"] else None}
             figure_url = f"/api/library/figures/q{it['lib_qid']}" if r["figure"] else None
-            source_ref, topic, qid = r["source_ref"] or "PYQ library", it["item_topic"], None
+            solution_figure_url = f"/api/library/figures/s{it['lib_qid']}" if library.col(r, "solution_figure") else None
+            source_ref, shift = r["source_ref"] or "PYQ library", library.col(r, "shift")
+            if shift and shift.lower() not in source_ref.lower():
+                source_ref += ", " + shift
+            topic, qid, solution_ai = it["item_topic"], None, False
         left, right = matrix_parts(r["extra"])
         sections[it["section_idx"]]["items"].append({
             "item_id": it["id"], "question_id": qid, "lib_qid": it["lib_qid"], "source_kind": it["source_kind"],
@@ -1079,7 +1103,8 @@ def paper_detail(conn, paper_id):
             "difficulty": r["difficulty"], "text": r["text"], "figure_id": r["figure_id"] if it["source_kind"] == "own" else None,
             "figure_url": figure_url, "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]],
             "left": left, "right": right, "passage_id": pref,
-            "answer": r["answer"], "solution": r["solution"], "part": it["part"]})
+            "answer": r["answer"], "solution": r["solution"], "solution_figure_url": solution_figure_url,
+            "solution_ai": solution_ai, "part": it["part"]})
     for sec in sections:
         ids = {i["passage_id"] for i in sec["items"] if i["passage_id"]}
         if ids:
@@ -1094,6 +1119,7 @@ def paper_detail(conn, paper_id):
             "subject": paper["subject_name"], "batch": paper["batch_name"], "topics": topics,
             "sections": sections, "total_marks": total, "notes": json.loads(paper["notes"]),
             "use_library": bool(paper["use_library"]), "library_items": sum(1 for it in items if it["source_kind"] == "library"),
+            "library_hidden": not library_visible and any(it["source_kind"] == "library" for it in items),
             "replacements": n_replaced, "created_at": paper["created_at"], "finalized_at": paper["finalized_at"]}
 
 

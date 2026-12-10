@@ -97,7 +97,8 @@ def question_json(r):
             "passage_figure_id": r["passage_figure_id"],
             "topic_kind": r["topic_kind"], "topic_auto": r["topic_auto"], "topic_confidence": r["topic_confidence"],
             "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]], "answer": r["answer"],
-            "solution": r["solution"], "status": r["status"], "aside_count": r["aside_count"],
+            "solution": r["solution"], "solution_figure_id": r["solution_figure_id"], "solution_ai": bool(r["solution_ai"]),
+            "status": r["status"], "aside_count": r["aside_count"],
             "times_used": r["times_used"]}
 
 
@@ -152,9 +153,15 @@ def own_workspace(ctx, ws_id):
     return int(ws_id)
 
 
+def library_lent(ctx):
+    """PYQ library content is lent only while the institute's licence is active: when it is read-only or locked,
+    library questions are hidden everywhere, old papers included."""
+    return bool(ctx.institute) and ctx.institute["licence"]["state"] == "active"
+
+
 def paper_for(ctx, paper_id, write=False):
     try:
-        detail = engine.paper_detail(ctx.conn, int(paper_id))
+        detail = engine.paper_detail(ctx.conn, int(paper_id), library_visible=library_lent(ctx))
     except engine.EngineError:
         raise ApiError(404, "Paper not found.")
     if ctx.user["role"] == "teacher":
@@ -638,20 +645,22 @@ def ws_library(ctx, ws):
     return {"questions": out, "total": res["total"], "available": library.attached(ctx.conn)}
 
 
-@route("GET", r"/api/library/figures/([qp])(\d+)")
+@route("GET", r"/api/library/figures/([qps])(\d+)")
 def library_figure(ctx, kind, num):
-    """A library figure. Teachers of an institute with an active licence see figures of its exams; otherwise (and
-    for admins, who see finalized papers only) the figure must be on one of the institute's papers."""
-    if not library.attached(ctx.conn):
+    """A library figure: q = a question's figure, s = its solution picture, p = a paragraph's figure. Only while the
+    licence is active. Teachers see figures of the institute's exams, or ones on their papers; admins only ones on
+    finalized papers."""
+    if not library.attached(ctx.conn) or not library_lent(ctx):
         raise ApiError(404, "Figure not found.")
-    table = "questions" if kind == "q" else "passages"
-    row = ctx.conn.execute(f"SELECT id, figure, exam_mask FROM lib.{table} WHERE id = ?", (int(num),)).fetchone()
-    path = library.figure_file(row["figure"]) if row else None
+    table = "passages" if kind == "p" else "questions"
+    row = ctx.conn.execute(f"SELECT * FROM lib.{table} WHERE id = ?", (int(num),)).fetchone()
+    name = library.col(row, "solution_figure") if kind == "s" else (row["figure"] if row else "")
+    path = library.figure_file(name) if name else None
     if not path:
         raise ApiError(404, "Figure not found.")
-    member = "i.lib_qid = ?" if kind == "q" else "i.lib_qid IN (SELECT id FROM lib.questions WHERE passage_id = ?)"
+    member = "i.lib_qid IN (SELECT id FROM lib.questions WHERE passage_id = ?)" if kind == "p" else "i.lib_qid = ?"
     if ctx.user["role"] == "teacher":
-        allowed = (ctx.institute["licence"]["state"] == "active" and row["exam_mask"] & library.mask(exams(ctx))) or \
+        allowed = (row["exam_mask"] & library.mask(exams(ctx))) or \
             ctx.conn.execute("SELECT 1 FROM paper_items i JOIN papers p ON p.id = i.paper_id JOIN workspaces w ON w.id = p.workspace_id "
                              f"WHERE w.teacher_id = ? AND {member}", (ctx.user["id"], int(num))).fetchone()
     else:
@@ -700,6 +709,28 @@ def ws_export(ctx, ws):
                            "JOIN batches b ON b.id = w.batch_id WHERE w.id = ?", (ws,)).fetchone()
     name = re.sub(r"[^A-Za-z0-9]+", "_", f"questions_{row['subject']}_{row['batch']}").strip("_") + ".zip"
     return Raw("application/zip", exporter.workspace_zip(ctx.conn, ws), disposition=f'attachment; filename="{name}"')
+
+
+@route("POST", r"/api/ws/(\d+)/solution-draft", role="teacher", usage="ai_drafts")
+def ws_solution_draft(ctx, ws):
+    """Only when the teacher asks: Gemini drafts a solution from the question's text. It is returned, not saved, and
+    always marked unverified; the form keeps that mark until the teacher ticks that they checked it."""
+    ws = own_workspace(ctx, ws)
+    b = ctx.body
+    if not str(b.get("text") or "").strip():
+        raise ApiError(400, "Write the question first.")
+    if not ai.enabled():
+        raise ApiError(400, engine.NO_KEY_HINT)
+    subject = ctx.conn.execute("SELECT s.name FROM workspaces w JOIN subjects s ON s.id = w.subject_id WHERE w.id = ?", (ws,)).fetchone()[0]
+    question = {"qtype": b.get("qtype"), "text": b.get("text"), "options": b.get("options") if isinstance(b.get("options"), list) else [],
+                "left": b.get("left") if isinstance(b.get("left"), list) else [],
+                "right": b.get("right") if isinstance(b.get("right"), list) else [], "answer": b.get("answer")}
+    try:
+        draft = ai.draft_solution(subject, question)
+    except ai.AiError as exc:
+        raise ApiError(502, f"Gemini could not draft a solution: {exc}")
+    return {"solution": draft["solution"], "answer": draft["answer"], "unverified": True,
+            "label": "AI draft, unverified: check it before you rely on it."}
 
 
 @route("POST", r"/api/ws/(\d+)/tag-difficulty", role="teacher")
@@ -804,7 +835,8 @@ def ws_imports(ctx, ws):
 def ws_new_import(ctx, ws):
     ws = own_workspace(ctx, ws)
     b = ctx.body
-    return {"batch_id": imports.new_batch(ctx.conn, ws, b.get("kind"), b.get("name"), b.get("source"), b.get("source_ref"))}
+    return {"batch_id": imports.new_batch(ctx.conn, ws, b.get("kind"), b.get("name"), b.get("source"), b.get("source_ref"),
+                                          use_ai=bool(b.get("use_ai")))}
 
 
 @route("POST", r"/api/imports/(\d+)/file", role="teacher", raw=True)
@@ -813,8 +845,11 @@ def import_file(ctx, bid):
     data = ctx.raw
     if not data:
         raise ApiError(400, "The file is empty.")
-    if imports.get_batch(ctx.conn, bid)["kind"] == "pdf":
+    kind = imports.get_batch(ctx.conn, bid)["kind"]
+    if kind == "pdf":
         return imports.add_pdf(ctx.conn, bid, data)
+    if kind == "docx":
+        return imports.add_docx(ctx.conn, bid, data)
     if len(data) > imports.MAX_IMAGE_BYTES:
         raise ApiError(413, "That photo is too large.")
     return imports.add_image(ctx.conn, bid, data)
@@ -884,7 +919,7 @@ def figure_get(ctx, fid):
     else:  # admins see only figures on finalized papers
         allowed = ctx.conn.execute(
             "SELECT 1 FROM paper_items i JOIN papers p ON p.id = i.paper_id JOIN questions q ON q.id = i.question_id "
-            "WHERE q.figure_id = ? AND p.status = 'final'", (int(fid),)).fetchone()
+            "WHERE (q.figure_id = ? OR q.solution_figure_id = ?) AND p.status = 'final'", (int(fid), int(fid))).fetchone()
     if not allowed:
         raise ApiError(404, "Figure not found.")
     with open(path, "rb") as fh:
@@ -897,7 +932,8 @@ def import_figure(ctx, bid):
         staged = int(ctx.body.get("id"))
     except (TypeError, ValueError):
         raise ApiError(400, "Say which question.")
-    return imports.set_figure(ctx.conn, batch_for(ctx, bid), staged, ctx.body.get("figure_id"))
+    return imports.set_figure(ctx.conn, batch_for(ctx, bid), staged, ctx.body.get("figure_id"),
+                              "solution" if ctx.body.get("which") == "solution" else "question")
 
 
 # ----------------------------------------------------------------------------------------------

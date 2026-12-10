@@ -41,3 +41,5 @@ table.matrix th { font-weight: 700; }
 .passage-label { font-size: 8pt; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .passage-text { white-space: pre-wrap; }
 .pgroup { margin: 0 0 11px; }
+.key em.unverified { font-style: italic; }
+.key img.fig { display: block; max-width: 60mm; margin-top: 3px; }

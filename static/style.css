@@ -309,3 +309,7 @@ table.matrix th { font-weight: 700; background: var(--mist, transparent); }
   padding: .7rem .9rem; margin-bottom: 1rem; font-weight: 400; }
 .lib-toggle > span { display: flex; flex-direction: column; gap: .15rem; }
 .lib-toggle input { margin-top: .25rem; }
+
+/* phase 4: solutions */
+.solution .chip { margin-right: .4rem; }
+.solution img.fig { display: block; margin-top: .4rem; }

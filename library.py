@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS passages (
     figure TEXT NOT NULL DEFAULT '',
     source_ref TEXT NOT NULL DEFAULT '',
     year INTEGER,
-    added_at REAL NOT NULL
+    added_at REAL NOT NULL,
+    shift TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS questions (
     id INTEGER PRIMARY KEY,
@@ -60,6 +61,10 @@ CREATE TABLE IF NOT EXISTS questions (
     source_ref TEXT NOT NULL DEFAULT '',
     year INTEGER,
     added_at REAL NOT NULL,
+    -- the sitting, such as "Jan 24 shift 1" (phase 4)
+    shift TEXT NOT NULL DEFAULT '',
+    -- a picture that is part of the printed solution (phase 4)
+    solution_figure TEXT NOT NULL DEFAULT '',
     UNIQUE (subject, text_key)
 );
 CREATE INDEX IF NOT EXISTS idx_lib_pool ON questions (topic_key, qtype, passage_id);
@@ -137,7 +142,19 @@ def open_rw(path=None):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = DELETE")
     conn.executescript(SCHEMA)
+    for table, cols in (("passages", ("shift",)), ("questions", ("shift", "solution_figure"))):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col in cols:
+            if col not in have:  # a library made before phase 4
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+    conn.commit()
     return conn
+
+
+def col(row, name, default=""):
+    """A column that an older library file may not have yet (it is attached read-only, so it is not migrated
+    until the loader next opens it)."""
+    return row[name] if row is not None and name in row.keys() else default
 
 
 # ----------------------------------------------------------------------------------------------
@@ -321,6 +338,10 @@ def _read_figure(name, figures_from):
         raise LibraryError(f"Figure '{name}': {exc}")
 
 
+def _shift(entry, defaults):
+    return str(entry.get("shift") or defaults.get("shift") or "").strip()[:80]
+
+
 def _meta(entry, defaults):
     """subject, exams, source_ref and year of an entry, falling back to the loader's defaults."""
     subject = syllabus.master_subject(entry.get("subject") or defaults.get("subject"))
@@ -376,11 +397,14 @@ def add_question(lconn, entry, defaults=None, figures_from=None):
         lconn.execute("UPDATE questions SET exam_mask = exam_mask | ? WHERE id = ?", (mask(exams), dup["id"]))
         return "duplicate", dup["id"]
     fig = _read_figure(entry.get("figure"), figures_from)
+    sol_fig = _read_figure(entry.get("solution_figure"), figures_from)
     cur = lconn.execute(
         "INSERT INTO questions (subject, topic_key, exam_mask, qtype, difficulty, text, text_key, opt_a, opt_b, opt_c, "
-        "opt_d, answer, solution, extra, figure, source_ref, year, added_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "opt_d, answer, solution, extra, figure, source_ref, year, added_at, shift, solution_figure) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (subject, key, mask(exams), q["qtype"], q["difficulty"], q["text"], q["text_key"], q["opt_a"], q["opt_b"],
-         q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["extra"], fig, source_ref, year, time.time()))
+         q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["extra"], fig, source_ref, year, time.time(),
+         _shift(entry, defaults or {}), sol_fig))
     return "added", cur.lastrowid
 
 
@@ -405,16 +429,17 @@ def add_passage(lconn, entry, defaults=None, figures_from=None):
         lconn.execute("UPDATE questions SET exam_mask = exam_mask | ? WHERE passage_id = ?", (mask(exams), dup[0]))
         return "duplicate", dup[0]
     fig = _read_figure(entry.get("figure"), figures_from)
-    pid = lconn.execute("INSERT INTO passages (subject, topic_key, exam_mask, text, figure, source_ref, year, added_at) "
-                        "VALUES (?,?,?,?,?,?,?,?)", (subject, key, mask(exams), text, fig, source_ref, year, time.time())).lastrowid
+    shift = _shift(entry, defaults or {})
+    pid = lconn.execute("INSERT INTO passages (subject, topic_key, exam_mask, text, figure, source_ref, year, added_at, shift) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)", (subject, key, mask(exams), text, fig, source_ref, year, time.time(), shift)).lastrowid
     for pos, (m, q) in enumerate(zip(members, rows), start=1):
         lconn.execute(
             "INSERT INTO questions (subject, topic_key, exam_mask, qtype, difficulty, text, text_key, opt_a, opt_b, opt_c, "
-            "opt_d, answer, solution, extra, figure, passage_id, passage_pos, source_ref, year, added_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "opt_d, answer, solution, extra, figure, passage_id, passage_pos, source_ref, year, added_at, shift, "
+            "solution_figure) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (subject, key, mask(exams), q["qtype"], q["difficulty"], q["text"], q["text_key"], q["opt_a"], q["opt_b"],
              q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["extra"], _read_figure(m.get("figure"), figures_from),
-             pid, pos, source_ref, year, time.time()))
+             pid, pos, source_ref, year, time.time(), shift, _read_figure(m.get("solution_figure"), figures_from)))
     return "added", pid
 
 
@@ -463,6 +488,8 @@ def to_json(row):
             "text": row["text"], "options": [row["opt_a"], row["opt_b"], row["opt_c"], row["opt_d"]],
             "left": left, "right": right, "answer": row["answer"], "solution": row["solution"],
             "exams": exams_of(row["exam_mask"]), "source_ref": row["source_ref"], "year": row["year"],
+            "shift": col(row, "shift"),
             "figure_url": f"/api/library/figures/q{row['id']}" if row["figure"] else None,
+            "solution_figure_url": f"/api/library/figures/s{row['id']}" if col(row, "solution_figure") else None,
             "passage_id": row["passage_id"], "passage_pos": row["passage_pos"]}
 

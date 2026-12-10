@@ -1,8 +1,16 @@
-"""Reading uploaded PDFs and photos into a review list.
+"""Reading uploaded PDFs, Word files and photos into a review list.
 
-Flow: new_batch -> add_pdf / add_image (files are kept in data/uploads/<batch>/) -> extract_chunk once per
-chunk (Gemini reads it and the questions are staged) -> the teacher reviews -> save_items puts the approved
-questions in the bank. Nothing reaches the bank without that review.
+Flow: new_batch -> add_pdf / add_docx / add_image (files are kept in data/uploads/<batch>/) -> the questions are
+staged -> the teacher reviews -> save_items puts the approved questions in the bank. Nothing reaches the bank
+without that review.
+
+Two ways of reading (import_batches.reader):
+- 'text': typed sources (a PDF with a text layer, a .docx) are read with code (parsers.py): questions, options,
+  printed answers and solutions, and an answer key or solutions section matched by question number. Gemini is used
+  only for topics the keywords cannot settle, in text-only batches.
+- 'ai': scans and photos. Gemini reads each page group once (extract_chunk), keeping any printed answer and
+  solution and any answer key it sees; keys are matched to questions by number across the whole upload.
+Gemini never writes a solution here.
 
 A PDF is cut into chunks of a few pages so each Gemini call stays small, quick and inside the free-tier limits.
 Each photo is one chunk. PDF splitting needs the pypdf package (pip install pypdf).
@@ -19,6 +27,7 @@ import ai
 import db
 import tenancy
 import engine
+import parsers
 import syllabus
 import figures
 
@@ -26,6 +35,8 @@ PAGES_PER_CHUNK = 3
 MAX_PDF_PAGES = 400
 MAX_FILES = 80
 MAX_PDF_BYTES = 40 * 1024 * 1024
+MAX_DOCX_BYTES = 40 * 1024 * 1024
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 PURGE_DAYS = 30
 
@@ -58,14 +69,16 @@ def get_batch(conn, batch_id):
     return row
 
 
-def new_batch(conn, ws_id, kind, name, source="new", source_ref=""):
+def new_batch(conn, ws_id, kind, name, source="new", source_ref="", use_ai=False):
+    """use_ai: read a PDF with Gemini even when it has a text layer (for layouts the code cannot follow)."""
     engine.workspace_row(conn, ws_id)
-    if kind not in ("pdf", "photos"):
-        raise engine.EngineError("Choose PDF or photos.")
-    name = (name or "").strip()[:120] or ("photos" if kind == "photos" else "upload.pdf")
+    if kind not in ("pdf", "photos", "docx"):
+        raise engine.EngineError("Choose a PDF, a Word file or photos.")
+    name = (name or "").strip()[:120] or {"photos": "photos", "docx": "upload.docx"}.get(kind, "upload.pdf")
+    reader = "ai" if kind == "photos" or (kind == "pdf" and use_ai) else ("text" if kind == "docx" else "auto")
     cur = conn.execute(
-        "INSERT INTO import_batches (workspace_id, kind, name, source, source_ref) VALUES (?, ?, ?, ?, ?)",
-        (ws_id, kind, name, "pyq" if source == "pyq" else "new", (source_ref or "").strip()[:200]))
+        "INSERT INTO import_batches (workspace_id, kind, name, source, source_ref, reader) VALUES (?, ?, ?, ?, ?, ?)",
+        (ws_id, kind, name, "pyq" if source == "pyq" else "new", (source_ref or "").strip()[:200], reader))
     shutil.rmtree(_dir(cur.lastrowid), ignore_errors=True)  # leftovers of a database that was reset
     return cur.lastrowid
 
@@ -104,7 +117,104 @@ def add_pdf(conn, batch_id, data):
             writer.write(fh)
         chunks += 1
     conn.execute("UPDATE import_batches SET pages = ?, chunks = ? WHERE id = ?", (pages, chunks, batch_id))
-    return {"pages": pages, "chunks": chunks}
+    if batch["reader"] != "auto":
+        conn.execute("UPDATE import_batches SET reader = 'ai' WHERE id = ?", (batch_id,))
+        return {"pages": pages, "chunks": chunks, "reader": "ai"}
+    # A typed PDF is read with code. A scan (little or garbled text), or a typed layout the code cannot follow
+    # (too few questions found), goes to Gemini.
+    note = ""
+    try:
+        text = parsers.read_pdf_text(data)
+    except Exception:
+        text = {"typed": False}
+    if text["typed"]:
+        parsed = parsers.parse(text["lines"], " ")
+        if len(parsed["questions"]) >= max(1, pages // 3):
+            found = _stage_parsed(conn, batch_id, parsed, lambda page: min(chunks - 1, max(0, (page - 1) // PAGES_PER_CHUNK)))
+            return {"pages": pages, "chunks": chunks, "reader": "text", "found": found, "report": parsed["report"]}
+        note = "The PDF has a text layer, but its layout could not be read with code, so Gemini reads the pages."
+    else:
+        note = "The PDF is scanned (no usable text layer), so Gemini reads the pages."
+    conn.execute("UPDATE import_batches SET reader = 'ai', report = ? WHERE id = ?", (json.dumps({"note": note}), batch_id))
+    return {"pages": pages, "chunks": chunks, "reader": "ai", "note": note}
+
+
+def add_docx(conn, batch_id, data):
+    """A Word file is read with code: text, list numbers, equations (as LaTeX), pictures and tables."""
+    batch = get_batch(conn, batch_id)
+    if batch["kind"] != "docx" or batch["chunks"]:
+        raise engine.EngineError("This upload already has its file.")
+    if len(data) > MAX_DOCX_BYTES:
+        raise engine.EngineError("The Word file must be at most %d MB." % (MAX_DOCX_BYTES // 1048576))
+    try:
+        doc = parsers.read_docx(data)
+    except parsers.DocxError as exc:
+        raise engine.EngineError(str(exc))
+    except Exception:
+        raise engine.EngineError("This Word file could not be read. Open it in Word, save it again as .docx and retry.")
+    folder = _dir(batch_id)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "chunk_0.docx"), "wb") as fh:
+        fh.write(data)
+    conn.execute("UPDATE import_batches SET pages = 1, chunks = 1, reader = 'text' WHERE id = ?", (batch_id,))
+    parsed = parsers.parse(doc["lines"], "\n")
+    parsed["report"]["skipped_images"] = doc["skipped_images"]
+    found = _stage_parsed(conn, batch_id, parsed, lambda page: 0)
+    if not found:
+        raise engine.EngineError("No numbered questions were found in this Word file. Number the questions 1, 2, 3 ... "
+                                 "(typed or with Word's numbering) and label the options (A) to (D).")
+    return {"pages": 1, "chunks": 1, "reader": "text", "found": found, "report": parsed["report"]}
+
+
+def _store_images(conn, ws_id, images, report):
+    """The first picture becomes a figure of the workspace; returns its id (None if there is none or it fails)."""
+    for img in images:
+        try:
+            return figures.store_figure(conn, ws_id, img)
+        except engine.EngineError:
+            report["skipped_images"] = report.get("skipped_images", 0) + 1
+    return None
+
+
+def _stage_parsed(conn, batch_id, parsed, chunk_of_page):
+    """Stage questions read with code (no AI), then match topics. Returns how many were staged."""
+    batch = get_batch(conn, batch_id)
+    ws = engine.workspace_row(conn, batch["workspace_id"])
+    report = parsed["report"]
+    seen = {r[0] for r in conn.execute("SELECT text_key FROM questions WHERE workspace_id = ?", (batch["workspace_id"],))}
+    chunks = set()
+    for q in parsed["questions"]:
+        if not q["text"]:
+            continue
+        chunk = chunk_of_page(q.get("page") or 1)
+        chunks.add(chunk)
+        qtype = q["qtype"]
+        key = engine.text_key(q["text"])
+        figure_id = _store_images(conn, ws["id"], q["images"], report)
+        solution_figure_id = _store_images(conn, ws["id"], q["solution_images"], report)
+        extra = len(q["images"]) > 1
+        item = {
+            "text": q["text"], "qtype": qtype,
+            "options": q["options"] if qtype in ("mcq_single", "mcq_multi") else ["", "", "", ""],
+            "left": q["left"], "right": q["right"],
+            "passage_key": f"{chunk}:{q['passage_key']}" if q["passage_key"] else "", "passage": q["passage"],
+            "answer": _clean_answer(q["answer"], qtype, len(q["left"]), len(q["right"])),
+            "answer_from": q["answer_from"], "solution": q["solution"], "solution_from": q["solution_from"],
+            "solution_figure_id": solution_figure_id, "number": q["number"],
+            "topic_id": None, "difficulty": 2, "difficulty_ai": False,
+            "has_figure": q["has_figure"] or extra or (bool(q["images"]) and not figure_id),
+            "figure_note": q["figure_note"] or ("More than one picture: only the first is attached" if extra else ""),
+            "duplicate": key in seen and not q["passage_key"], "figure_id": figure_id,
+        }
+        if not item["answer"]:
+            item["answer_from"] = ""
+        seen.add(key)
+        conn.execute("INSERT INTO staged_questions (batch_id, chunk, data) VALUES (?, ?, ?)", (batch_id, chunk, json.dumps(item)))
+    for chunk in sorted(chunks):
+        _tag_staged(conn, ws, batch_id, chunk)
+    conn.execute("UPDATE import_batches SET reader = 'text', done_chunks = ?, report = ? WHERE id = ?",
+                 (json.dumps(list(range(batch["chunks"] or 1))), json.dumps(report), batch_id))
+    return sum(1 for q in parsed["questions"] if q["text"])
 
 
 def add_image(conn, batch_id, data):
@@ -129,11 +239,14 @@ def chunk_path(batch_id, index):
     """(path, mime) of one stored chunk, or (None, None)."""
     for path in glob.glob(os.path.join(_dir(batch_id), f"chunk_{int(index)}.*")):
         ext = path.rsplit(".", 1)[-1]
-        return path, {"pdf": "application/pdf", "jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext)
+        return path, {"pdf": "application/pdf", "jpg": "image/jpeg", "png": "image/png", "webp": "image/webp",
+                      "docx": DOCX_MIME}.get(ext)
     return None, None
 
 
 def _label(batch, chunk):
+    if batch["kind"] == "docx":
+        return "Word file"
     if batch["kind"] == "photos":
         return f"photo {chunk + 1}"
     first = chunk * PAGES_PER_CHUNK + 1
@@ -180,7 +293,8 @@ def extract_chunk(conn, batch_id, index):
         (ws["subject_id"],))}
     with open(path, "rb") as fh:
         data = fh.read()
-    rows = ai.extract_questions(ws["subject_name"], [name for _, name in topics.values()], mime, data)  # may raise AiError
+    res = ai.extract_questions(ws["subject_name"], [name for _, name in topics.values()], mime, data)  # may raise AiError
+    rows, key = (res, []) if isinstance(res, list) else (res.get("questions") or [], res.get("answer_key") or [])
 
     seen = {r[0] for r in conn.execute("SELECT text_key FROM questions WHERE workspace_id = ?", (batch["workspace_id"],))}
     for r in conn.execute("SELECT data FROM staged_questions WHERE batch_id = ? AND status = 'pending'", (batch_id,)):
@@ -202,6 +316,8 @@ def extract_chunk(conn, batch_id, index):
             "left": left if qtype == "matrix" else [], "right": right if qtype == "matrix" else [],
             "passage_key": group, "passage": passage,
             "answer": _clean_answer(row.get("answer", ""), qtype, len(left), len(right)), "solution": row.get("solution", ""),
+            "answer_from": "source" if row.get("answer") else "", "solution_from": "source" if row.get("solution") else "",
+            "number": row.get("number"), "solution_figure_id": None,
             "topic_id": (topics.get((row.get("topic") or "").lower()) or (None,))[0],
             "difficulty": level or 2, "difficulty_ai": bool(level),
             "has_figure": row.get("has_figure", False), "figure_note": row.get("figure_note", ""), "duplicate": key in seen and not group,
@@ -212,8 +328,46 @@ def extract_chunk(conn, batch_id, index):
                      (batch_id, index, json.dumps(item)))
     _tag_staged(conn, ws, batch_id, index)
     done.append(index)
-    conn.execute("UPDATE import_batches SET done_chunks = ? WHERE id = ?", (json.dumps(sorted(done)), batch_id))
-    return {"chunk": index, "chunks": batch["chunks"], "found": len(rows)}
+    entries = json.loads(batch["answer_key"] or "[]") + [e for e in key if isinstance(e, dict)]
+    conn.execute("UPDATE import_batches SET done_chunks = ?, answer_key = ? WHERE id = ?",
+                 (json.dumps(sorted(done)), json.dumps(entries[-2000:]), batch_id))
+    matched = apply_answer_key(conn, batch_id)
+    return {"chunk": index, "chunks": batch["chunks"], "found": len(rows), "key_matched": matched}
+
+
+def apply_answer_key(conn, batch_id):
+    """Fill empty answers and solutions of waiting questions from the answer-key entries Gemini found on any page
+    of the upload, matched by printed question number (only numbers that occur once in the upload)."""
+    batch = get_batch(conn, batch_id)
+    entries = json.loads(batch["answer_key"] or "[]")
+    if not entries:
+        return 0
+    items = [(r["id"], json.loads(r["data"])) for r in conn.execute(
+        "SELECT id, data FROM staged_questions WHERE batch_id = ? AND status = 'pending'", (batch_id,))]
+    numbers = [str(it.get("number") or "") for _, it in items]
+    by_num = {str(it["number"]): (sid, it) for sid, it in items if it.get("number") and numbers.count(str(it["number"])) == 1}
+    entry_nums = [str(e.get("number") or "") for e in entries]
+    matched = 0
+    for e in entries:
+        num = str(e.get("number") or "")
+        if not num or entry_nums.count(num) > 1 or num not in by_num:
+            continue
+        sid, it = by_num[num]
+        changed = False
+        if not it.get("answer") and e.get("answer"):
+            ans = _clean_answer(str(e["answer"]), it["qtype"], len(it.get("left") or []), len(it.get("right") or []))
+            if not ans and it["qtype"] in ("mcq_single", "mcq_multi"):
+                ans = _clean_answer(parsers.answer_letters(str(e["answer"])), it["qtype"])
+            if ans:
+                it.update(answer=ans, answer_from="key")
+                changed = True
+        if not it.get("solution") and e.get("solution"):
+            it.update(solution=str(e["solution"]).strip(), solution_from="key")
+            changed = True
+        if changed:
+            matched += 1
+            conn.execute("UPDATE staged_questions SET data = ? WHERE id = ?", (json.dumps(it), sid))
+    return matched
 
 
 def _tag_staged(conn, ws, batch_id, index):
@@ -248,6 +402,7 @@ def batch_detail(conn, batch_id):
     return {"id": batch["id"], "workspace_id": batch["workspace_id"], "kind": batch["kind"], "name": batch["name"],
             "source": batch["source"], "source_ref": batch["source_ref"], "pages": batch["pages"],
             "chunks": batch["chunks"], "done": json.loads(batch["done_chunks"]), "items": items,
+            "reader": batch["reader"], "report": json.loads(batch["report"] or "{}"),
             "saved": counts.get("saved", 0), "skipped": counts.get("skipped", 0)}
 
 
@@ -257,6 +412,7 @@ def _question_data(it):
             "text": it.get("text"), "answer": it.get("answer"), "solution": it.get("solution"),
             "opt_a": options[0], "opt_b": options[1], "opt_c": options[2], "opt_d": options[3],
             "left": it.get("left"), "right": it.get("right"), "figure_id": it.get("figure_id"),
+            "solution_figure_id": it.get("solution_figure_id"), "solution_ai": it.get("solution_ai"),
             "difficulty_ai": it.get("difficulty_ai")}
 
 
@@ -313,17 +469,19 @@ def save_items(conn, batch_id, items, groups=None):
     return results
 
 
-def set_figure(conn, batch_id, staged_id, figure_id):
-    """Remember the figure a teacher attached to a waiting question, so it survives leaving the review screen."""
+def set_figure(conn, batch_id, staged_id, figure_id, which="question"):
+    """Remember the figure (or solution picture) a teacher attached to a waiting question, so it survives leaving
+    the review screen."""
     batch = get_batch(conn, batch_id)
     row = conn.execute("SELECT id, data FROM staged_questions WHERE id = ? AND batch_id = ? AND status = 'pending'",
                        (staged_id, batch_id)).fetchone()
     if not row:
         raise engine.EngineError("This question was already handled.")
     item = json.loads(row["data"])
-    item["figure_id"] = figures.check_owned(conn, figure_id, batch["workspace_id"])
+    field = "solution_figure_id" if which == "solution" else "figure_id"
+    item[field] = figures.check_owned(conn, figure_id, batch["workspace_id"])
     conn.execute("UPDATE staged_questions SET data = ? WHERE id = ?", (json.dumps(item), staged_id))
-    return {"figure_id": item["figure_id"]}
+    return {"figure_id": item[field]}
 
 
 def skip_items(conn, batch_id, ids):

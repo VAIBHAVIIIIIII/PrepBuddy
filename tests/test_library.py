@@ -316,10 +316,23 @@ class LibraryHttpTests(ServerCase):
         # beta's usage is its own: nothing used there
         self.assertEqual(b.json("GET", "/api/owner/library")[0], 401)
 
-        # read-only week: no browsing or drawing, but the paper still opens
+        # read-only week: no browsing or drawing; the paper still opens, but its library questions are hidden
+        status, paper = a.json("GET", f"/api/papers/{pid}")
+        lib_texts = [i["text"] for i in paper["sections"][0]["items"]]
         self.set_licence("alpha", valid_until=self.days(-2))
         self.assertEqual(a.json("GET", f"/api/ws/{ws}/library")[0], 403)
-        self.assertEqual(a.json("GET", f"/api/papers/{pid}")[0], 200)
+        status, paper = a.json("GET", f"/api/papers/{pid}")
+        self.assertEqual(status, 200)
+        self.assertTrue(paper["library_hidden"])
+        for it in paper["sections"][0]["items"]:
+            self.assertEqual((it["text"], it["answer"], it["solution"], it["figure_url"]), (engine.HIDDEN_LIBRARY_TEXT, "", "", None))
+        dump = json.dumps(paper)
+        self.assertFalse(any(t in dump for t in lib_texts))
+        # and library figures stop too, even for an institute whose exams match
+        self.set_licence("beta", valid_until=self.days(-2))
+        self.assertEqual(b.request("GET", f"/api/library/figures/q{neet_q}")[0], 404)
+        self.set_licence("beta", valid_until=self.days(200))
+        self.assertEqual(b.request("GET", f"/api/library/figures/q{neet_q}")[0], 200)
 
     def test_owner_sees_counts_only(self):
         make_library([num(i) for i in range(3)] + [paragraph(1, exams="NEET")])
