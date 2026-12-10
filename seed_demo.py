@@ -17,6 +17,7 @@ from datetime import timedelta
 import control
 import db
 import engine
+import syllabus
 import tenancy
 
 rng = random.Random(2026)
@@ -31,6 +32,46 @@ CHAPTERS = {
     "Mathematics": ["Quadratic Equations", "Sequences and Series", "Differentiation", "Integration",
                     "Limits and Continuity", "Probability", "Vectors and 3D", "Matrices and Determinants",
                     "Conic Sections", "Straight Lines", "Complex Numbers", "Permutations and Combinations"],
+}
+
+# Each demo chapter is one master syllabus topic (syllabus/*.txt).
+MASTER = {
+    "Kinematics": "physics.kinematics.motion-in-a-straight-line",
+    "Laws of Motion": "physics.laws-of-motion.newton-s-laws-and-momentum",
+    "Work, Energy and Power": "physics.work-energy-and-power.work-energy-and-power",
+    "Current Electricity": "physics.current-electricity.ohm-s-law-and-resistance",
+    "Ray Optics": "physics.optics.refraction-and-lenses",
+    "Rotational Motion": "physics.rotational-motion.moment-of-inertia",
+    "Gravitation": "physics.gravitation.gravitation",
+    "Thermodynamics": "physics.thermodynamics.laws-of-thermodynamics",
+    "Electrostatics": "physics.electrostatics.electric-field-and-dipole",
+    "Magnetism": "physics.magnetic-effects-of-current-and-magnetism.magnetism-and-magnetic-materials",
+    "Waves and Sound": "physics.oscillations-and-waves.wave-motion",
+    "Modern Physics": "physics.dual-nature-of-matter-and-radiation.photoelectric-effect",
+    "Mole Concept": "chemistry.some-basic-concepts-in-chemistry.mole-concept-and-stoichiometry",
+    "Atomic Structure": "chemistry.atomic-structure.bohr-model-and-hydrogen-spectrum",
+    "Chemical Bonding": "chemistry.chemical-bonding-and-molecular-structure.vsepr-hybridisation-and-resonance",
+    "Thermodynamics (Chemistry)": "chemistry.chemical-thermodynamics.first-law-and-thermochemistry",
+    "Chemical Equilibrium": "chemistry.equilibrium.chemical-equilibrium",
+    "Electrochemistry": "chemistry.redox-reactions-and-electrochemistry.electrochemistry",
+    "Chemical Kinetics": "chemistry.chemical-kinetics.chemical-kinetics",
+    "Organic: GOC": "chemistry.basic-principles-of-organic-chemistry.reaction-intermediates-and-electronic-effects",
+    "Hydrocarbons": "chemistry.hydrocarbons.alkenes-and-alkynes",
+    "Coordination Compounds": "chemistry.coordination-compounds.coordination-compounds",
+    "p-Block Elements": "chemistry.p-block-elements.general-trends-in-p-block",
+    "Biomolecules": "chemistry.biomolecules.biomolecules",
+    "Quadratic Equations": "mathematics.quadratic-equations.quadratic-equations",
+    "Sequences and Series": "mathematics.sequences-and-series.sequences-and-series",
+    "Differentiation": "mathematics.limits-continuity-and-differentiability.differentiation",
+    "Integration": "mathematics.integral-calculus.indefinite-integrals",
+    "Limits and Continuity": "mathematics.limits-continuity-and-differentiability.limits",
+    "Probability": "mathematics.probability.probability",
+    "Vectors and 3D": "mathematics.vector-algebra.vectors",
+    "Matrices and Determinants": "mathematics.matrices-and-determinants.determinants-and-linear-equations",
+    "Conic Sections": "mathematics.coordinate-geometry.conic-sections",
+    "Straight Lines": "mathematics.coordinate-geometry.straight-lines",
+    "Complex Numbers": "mathematics.complex-numbers.complex-numbers",
+    "Permutations and Combinations": "mathematics.permutations-and-combinations.permutations-and-combinations",
 }
 
 
@@ -453,6 +494,14 @@ def open_institute(slug):
     return conn
 
 
+def control_exams(slug):
+    cc = control.connect()
+    try:
+        return control.institute(cc, slug)["licence"]["exams"]
+    finally:
+        cc.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Fill an institute with demo teachers and questions.")
     parser.add_argument("--institute", default="demo", help="institute code (default demo)")
@@ -460,25 +509,28 @@ def main():
     conn = open_institute(args.institute)
     for name in ("Batch A", "Batch B"):
         conn.execute("INSERT OR IGNORE INTO batches (name) VALUES (?)", (name,))
+    # The demo chapters are master syllabus topics (the institute's exams decide which are available).
+    syllabus.sync_institute(conn, control_exams(args.institute))
     topic_ids = {}
-    for subject, chapters in CHAPTERS.items():
-        conn.execute("INSERT OR IGNORE INTO subjects (name) VALUES (?)", (subject,))
-        sid = conn.execute("SELECT id FROM subjects WHERE name = ?", (subject,)).fetchone()["id"]
-        for ch in chapters:
-            conn.execute("INSERT OR IGNORE INTO topics (subject_id, name) VALUES (?, ?)", (sid, ch))
-            topic_ids[ch] = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ?", (sid, ch)).fetchone()["id"]
+    for ch, key in MASTER.items():
+        row = conn.execute("SELECT id FROM topics WHERE master_key = ? AND active = 1", (key,)).fetchone()
+        if row:
+            topic_ids[ch] = row["id"]
     demo = [("phys.a", "Ravi Sharma", "Physics", "Batch A"), ("maths.a", "Meera Iyer", "Mathematics", "Batch A"),
             ("phys.b", "Anil Kulkarni", "Physics", "Batch B")]
     for username, name, subject, batch in demo:
         row = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
         uid = row["id"] if row else db.create_user(conn, username, name, "demo-pass-1", "teacher")
-        sid = conn.execute("SELECT id FROM subjects WHERE name = ?", (subject,)).fetchone()["id"]
+        srow = conn.execute("SELECT id FROM subjects WHERE name = ?", (subject,)).fetchone()
+        if not srow:  # not in this institute's exams
+            continue
+        sid = srow["id"]
         bid = conn.execute("SELECT id FROM batches WHERE name = ?", (batch,)).fetchone()["id"]
         conn.execute("INSERT OR IGNORE INTO workspaces (teacher_id, subject_id, batch_id) VALUES (?, ?, ?)", (uid, sid, bid))
         ws = conn.execute("SELECT id FROM workspaces WHERE subject_id = ? AND batch_id = ?", (sid, bid)).fetchone()["id"]
         has = conn.execute("SELECT COUNT(*) FROM questions WHERE workspace_id = ?", (ws,)).fetchone()[0]
         if batch == "Batch A" and not has:
-            print(f"{subject} / {batch}: added {fill(conn, ws, {c: topic_ids[c] for c in CHAPTERS[subject]})} demo questions")
+            print(f"{subject} / {batch}: added {fill(conn, ws, {c: topic_ids[c] for c in CHAPTERS[subject] if c in topic_ids})} demo questions")
     conn.commit()
     print(f"Institute code: {args.institute}")
     print("Demo teachers: phys.a, maths.a, phys.b   password: demo-pass-1")

@@ -1,0 +1,109 @@
+# subject: chemistry | Chemistry
+# Format: "== Chapter | class" then "Topic | exams | official keywords; ... + extra matching words; ..."
+# Exams: M = JEE Main 2027, A = JEE Advanced 2026, C = MHT CET 2026, N = NEET UG 2026. See SOURCES.md.
+
+== Some Basic Concepts in Chemistry | 11
+Mole concept and stoichiometry | MACN | matter and its nature; dalton's atomic theory; concept of atom, molecule, element and compound; laws of chemical combination; atomic and molecular masses; mole concept; molar mass; percentage composition; empirical and molecular formulae; chemical equations and stoichiometry; balanced chemical equations; concentration in terms of mole fraction, molarity, molality and normality + moles of; limiting reagent; grams of; molarity; normality
+
+== States of Matter | 11
+Gases and liquids | AC | gas laws; ideal gas equation; absolute scale of temperature; deviation from ideality; van der waals equation; kinetic theory of gases; average, root mean square and most probable velocities; law of partial pressures; diffusion of gases; intermolecular interactions; vapour pressure; surface tension; viscosity + compressibility factor; real gas; dalton's law; graham's law; boyle
+
+== Atomic Structure | 11
+Bohr model and hydrogen spectrum | MACN | nature of electromagnetic radiation; photoelectric effect; spectrum of the hydrogen atom; bohr model of a hydrogen atom; energy of the electron; radii of the different orbits; limitations of bohr's model + rydberg; spectral line; orbit
+Quantum mechanical model | MACN | dual nature of matter; de broglie's relationship; heisenberg uncertainty principle; quantum mechanical model of the atom; atomic orbitals; wave function; probability density; quantum numbers; shapes of s, p and d orbitals; electron spin; aufbau principle; pauli's exclusion principle; hund's rule; electronic configuration of elements; extra stability of half-filled and completely filled orbitals + nodes; orbital; magnetic quantum number; azimuthal
+
+== Chemical Bonding and Molecular Structure | 11
+Ionic and covalent bonding | MACN | kossel-lewis approach; ionic and covalent bonds; formation of ionic bonds; lattice enthalpy; electronegativity; fajan's rule; dipole moment; polarity in molecules + born-haber; covalent character; formal charge
+VSEPR, hybridisation and resonance | MACN | valence shell electron pair repulsion; vsepr theory; shapes of simple molecules; valence bond theory; hybridization involving s, p and d orbitals; resonance; orbital overlap + sp3; sp2; bond angle; geometry; lone pair; square planar; trigonal bipyramidal
+Molecular orbital theory | MACN | molecular orbital theory; lcaos; bonding and antibonding orbitals; sigma and pi bonds; molecular orbital electronic configurations of homonuclear diatomic molecules; bond order; bond length; bond energy + paramagnetic; mot
+Metallic and hydrogen bonding | MACN | metallic bonding; hydrogen bonding and its applications; hydrogen bond + intermolecular hydrogen bond
+
+== Chemical Thermodynamics | 11
+First law and thermochemistry | MACN | system and surroundings; extensive and intensive properties; state functions; types of processes; first law of thermodynamics; work; heat; internal energy; enthalpy; heat capacity; molar heat capacity; hess's law of constant heat summation; enthalpies of bond dissociation, combustion, formation, atomization, sublimation, phase transition, hydration, ionization and solution; lattice enthalpy + enthalpy change; enthalpy of formation; enthalpy of combustion; bomb calorimeter
+Entropy and Gibbs energy | MACN | entropy; second law of thermodynamics; spontaneity of processes; gibbs energy; standard gibbs energy change and equilibrium constant; criteria of equilibrium and spontaneity + delta g; spontaneous
+
+== Solutions | 12
+Concentration and Raoult's law | MACN | concentration of solution; molality; molarity; mole fraction; percentage by volume and mass; vapour pressure of solutions; raoult's law; ideal and non-ideal solutions; henry's law + azeotrope; positive deviation; negative deviation
+Colligative properties | MACN | colligative properties; relative lowering of vapour pressure; depression of freezing point; elevation of boiling point; osmotic pressure; determination of molecular mass using colligative properties; abnormal molar mass; van't hoff factor + freezing point; boiling point; osmotic; cryoscopic; ebullioscopic
+
+== Solid State | 12
+Solid state | AC | classification of solids; crystalline state; seven crystal systems; close packed structure of solids; packing in fcc, bcc and hcp lattices; nearest neighbours; ionic radii and radius ratio; point defects + unit cell; packing efficiency; voids; schottky; frenkel; density of crystal
+
+== Equilibrium | 11
+Chemical equilibrium | MACN | dynamic equilibrium; equilibria involving physical processes; law of chemical equilibrium; law of mass action; equilibrium constants kp and kc; reaction quotient; le chatelier's principle; effect of catalyst + kp; kc; equilibrium constant; degree of dissociation
+Ionic equilibrium | MACN | weak and strong electrolytes; ionization of electrolytes; acids and bases; arrhenius, bronsted-lowry and lewis; ionization constants; ionization of water; ph scale; common ion effect; hydrolysis of salts; solubility of sparingly soluble salts; solubility product; buffer solutions + ph of; pka; ksp; buffer; conjugate base
+
+== Redox Reactions and Electrochemistry | 11
+Redox reactions | MACN | oxidation and reduction; redox reactions; oxidation number; balancing of redox reactions + oxidising agent; reducing agent; n-factor
+Electrochemistry | MACN | electrolytic and metallic conduction; molar conductivity; kohlrausch's law; electrochemical cells; electrolytic and galvanic cells; electrode potential; standard electrode potential; nernst equation; cell potential and gibbs energy; dry cell; lead accumulator; fuel cells; faraday's laws of electrolysis; equivalent conductivity; batteries; corrosion + emf of the cell; electrolysis; conductance; anode; cathode
+
+== Chemical Kinetics | 12
+Chemical kinetics | MACN | rate of a chemical reaction; factors affecting the rate; order and molecularity; rate law; rate constant; zero and first-order reactions; half-life; effect of temperature on rate; arrhenius theory; activation energy; collision theory + rate constant; first order; half life; arrhenius equation
+Catalysis | A | catalysis; homogeneous and heterogeneous; activity and selectivity of solid catalysts; enzyme catalysis + catalyst
+
+== Surface Chemistry | 12
+Adsorption and colloids | AC | adsorption; physisorption; chemisorption; freundlich adsorption isotherm; colloids; emulsions; surfactants; micelles + colloid; tyndall; coagulation; lyophilic; lyophobic
+
+== Classification of Elements and Periodicity | 11
+Periodic table and trends | MAN | modern periodic law; periodic table; s, p, d and f block elements; atomic and ionic radii; ionization enthalpy; electron gain enthalpy; valence; oxidation states; electronegativity; chemical reactivity + periodic trend; ionisation energy; atomic radius
+
+== Hydrogen | 11
+Hydrogen | A | position of hydrogen in periodic table; isotopes; hydrides; heavy water; hydrogen peroxide; hydrogen as a fuel + h2o2; hydride
+
+== s-Block Elements | 11
+Alkali and alkaline earth metals | AC | alkali and alkaline earth metals; reducing nature; solutions in liquid ammonia; oxides, hydroxides, halides; anomalous behaviour of lithium and beryllium; sodium carbonate; sodium chloride; sodium hydroxide; sodium hydrogen carbonate; calcium oxide; calcium hydroxide; calcium carbonate; calcium sulphate; elements of group 1 and 2 + alkali metal; alkaline earth; plaster of paris
+
+== p-Block Elements | 12
+General trends in p-block | MACN | group 13 to group 18 elements; electronic configuration; general trends in physical and chemical properties; unique behaviour of the first element in each group; anomalous properties of boron, carbon, nitrogen, oxygen and fluorine + inert pair effect
+Groups 13 and 14 | A | borax; orthoboric acid; diborane; boron trifluoride; aluminium chloride; alums; allotropes of carbon; carbon monoxide; carbon dioxide; silicon dioxide; silicones; silicates; zeolites + boron; aluminium; silicon
+Group 15 | A | allotropes of phosphorous; dinitrogen; ammonia; nitric acid; phosphine; phosphorus trichloride; phosphorus pentachloride; oxides of nitrogen; oxoacids of phosphorus + nitrogen; phosphorus
+Groups 16, 17 and 18 | AC | simple oxides; allotropes of sulphur; dioxygen; ozone; sulphur dioxide; sulfuric acid; oxoacids of sulphur; chlorine; hydrogen chloride; interhalogen compounds; oxoacids of halogens; bleaching powder; compounds of xenon with fluorine and oxygen + xenon; xef4; halogen; noble gas
+
+== d- and f-Block Elements | 12
+Transition elements | MACN | transition elements; electronic configuration; first-row transition elements; ionization enthalpy; oxidation states; atomic radii; colour; catalytic behaviour; magnetic properties; complex formation; interstitial compounds; alloy formation; k2cr2o7 and kmno4; oxoanions of chromium and manganese + dichromate; permanganate; transition metal
+Lanthanoids and actinoids | MACN | inner transition elements; lanthanoids; lanthanoid contraction; actinoids + lanthanide; actinide; f-block
+
+== Coordination Compounds | 12
+Coordination compounds | MACN | coordination compounds; werner's theory; ligands; coordination number; denticity; chelation; iupac nomenclature of mononuclear coordination compounds; isomerism; valence bond approach; crystal field theory; colour and magnetic properties; spectrochemical series; metal carbonyls; importance of coordination compounds + complex; ligand; crystal field splitting; spin only magnetic moment; isomers of
+
+== Metallurgy | 12
+Isolation of metals | A | metal ores and their concentration; extraction of crude metal; thermodynamic and electrochemical principles of metallurgy; cyanide process; refining + ore; roasting; calcination; smelting; ellingham
+
+== Environmental Chemistry | 11
+Environmental and green chemistry | AC | atmospheric pollution; water pollution; soil pollution; industrial waste; strategies to control environmental pollution; green chemistry + pollution; ozone depletion; greenhouse; smog
+Nanochemistry | C | nanochemistry + nanoparticles; nanomaterials
+
+== Organic Chemistry: Purification and Analysis | 11
+Purification and characterisation | MACN | purification; crystallization; sublimation; distillation; differential extraction; chromatography; qualitative analysis; detection of nitrogen, sulphur, phosphorus and halogens; quantitative analysis; estimation of carbon, hydrogen, nitrogen, halogens, sulphur and phosphorus; empirical formulae and molecular formulae + lassaigne; dumas; kjeldahl; carius
+
+== Basic Principles of Organic Chemistry | 11
+Nomenclature and isomerism | MACN | tetravalency of carbon; shapes of simple molecules; hybridization; classification of organic compounds based on functional groups; homologous series; isomerism; structural and stereoisomerism; nomenclature; trivial and iupac; stereoisomers; enantiomers; diastereomers; meso; geometrical isomerism + iupac name; chiral; optical isomers; number of isomers
+Reaction intermediates and electronic effects | MACN | covalent bond fission; homolytic and heterolytic; free radicals; carbocations; carbanions; stability of carbocations and free radicals; electrophiles and nucleophiles; inductive effect; electromeric effect; resonance; hyperconjugation; acidity and basicity of organic compounds; types of organic reactions; substitution; addition; elimination; rearrangement + carbocation; most stable; acidic strength; basic strength
+
+== Hydrocarbons | 11
+Alkanes | MACN | alkanes; conformations; sawhorse and newman projections; halogenation of alkanes; homologous series; physical properties; effect of branching + ethane; butane; conformer
+Alkenes and alkynes | MACN | alkenes; geometrical isomerism; electrophilic addition; markownikoff; peroxide effect; ozonolysis; polymerization; alkynes; acidic character; metal acetylides; hydration; reduction of alkenes and alkynes + alkene; alkyne; anti-markovnikov
+Aromatic hydrocarbons | MACN | aromatic hydrocarbons; benzene; aromaticity; electrophilic substitution; halogenation; nitration; sulphonation; friedel-crafts alkylation and acylation; directive influence of functional group in mono-substituted benzene + aromatic; ortho; para; meta directing
+
+== Organic Compounds Containing Halogens | 12
+Haloalkanes and haloarenes | MACN | nature of c-x bond; substitution reactions; nucleophilic substitution; stereochemical aspects; chloroform; iodoform; freons; ddt; grignard reactions; rearrangement of carbocation; haloarenes; fittig; wurtz-fittig; nucleophilic aromatic substitution + sn1; sn2; alkyl halide; aryl halide; haloalkane
+
+== Organic Compounds Containing Oxygen | 12
+Alcohols, phenols and ethers | MACN | alcohols; primary, secondary and tertiary alcohols; dehydration; phenols; acidic nature; reimer-tiemann reaction; kolbe reaction; esterification; ethers; williamson's synthesis; c-o bond cleavage + alcohol; phenol; ether; lucas
+Aldehydes and ketones | MACN | aldehydes and ketones; carbonyl group; nucleophilic addition; hcn; nh3 and its derivatives; grignard reagent; wolff kishner; clemmensen; alpha hydrogen; aldol condensation; cannizzaro reaction; haloform reaction; tests to distinguish aldehydes and ketones; oxime; hydrazone + aldehyde; ketone; tollens; fehling; carbonyl compound
+Carboxylic acids | MACN | carboxylic acids; acidic strength; preparation from nitriles; grignard reagents; hydrolysis of esters and amides; benzoic acid; acid chlorides and amides + carboxylic acid; ester; anhydride; decarboxylation
+
+== Organic Compounds Containing Nitrogen | 12
+Amines and diazonium salts | MACN | amines; nomenclature; classification; basic character; identification of primary, secondary and tertiary amines; diazonium salts; hoffmann bromamide degradation; gabriel phthalimide synthesis; azo coupling; sandmeyer; carbylamine reaction; hinsberg test + amine; aniline; diazonium; nitro compounds
+
+== Biomolecules | 12
+Biomolecules | MACN | carbohydrates; aldoses and ketoses; monosaccharides; glucose and fructose; sucrose, lactose and maltose; glycoside; anomers; proteins; amino acids; peptide bond; polypeptides; structure of proteins; denaturation; enzymes; vitamins; nucleic acids; dna and rna; hormones + carbohydrate; protein; glucose; nucleotide
+
+== Polymers | 12
+Polymers | AC | types of polymerization; addition; condensation; homo and copolymers; natural rubber; cellulose; nylon; teflon; bakelite; pvc; bio-degradable polymers + polymer; monomer
+
+== Chemistry in Everyday Life | 12
+Chemistry in everyday life | AC | drug-target interaction; antacids; antihistamines; tranquilizers; analgesics; antimicrobials; antifertility drugs; artificial sweeteners; soaps; detergents; cleansing action + drug; antiseptic; antibiotic
+
+== Principles Related to Practical Chemistry | 12
+Practical chemistry | MAN | detection of extra elements; detection of functional groups; hydroxyl; carbonyl; carboxyl; amino; nitro; mohr's salt; potash alum; acetanilide; p-nitro acetanilide; aniline yellow; iodoform; titrimetric exercises; oxalic acid vs kmno4; qualitative salt analysis; cations; anions; enthalpy of solution of cuso4; enthalpy of neutralization; lyophilic and lyophobic sols; principles of qualitative analysis; groups i to v + salt analysis; precipitate; titration; indicator

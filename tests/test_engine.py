@@ -133,8 +133,10 @@ class EngineTests(unittest.TestCase):
                     "Kinematics,numerical,hard,Find $x$,,,,,12.5,\n"
                     "Nope,single,easy,Bad topic,1,2,3,4,A,\n")
         res = engine.import_csv(conn, ws, csv_text)
-        self.assertEqual(res["added"], 2)
-        self.assertEqual(len(res["errors"]), 1)
+        # An unknown topic no longer rejects the row: the question is kept in Unsorted for the teacher to sort.
+        self.assertEqual((res["added"], res["errors"], res["unsorted"]), (3, [], 1))
+        row = conn.execute("SELECT t.kind FROM questions q JOIN topics t ON t.id = q.topic_id WHERE q.text = 'Bad topic'").fetchone()
+        self.assertEqual(row["kind"], "unsorted")
 
     def test_shortage_is_reported(self):
         conn, ws, topics, tpl = make_world(n_per_topic=2)

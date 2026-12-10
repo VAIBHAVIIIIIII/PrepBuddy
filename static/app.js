@@ -47,6 +47,25 @@ async function loadMeta() {
   state.templates = (await api('GET', '/api/templates')).templates;
   await refreshWorkspaces();
 }
+const EXAM_SHORT = { JEE_MAIN: 'JEE Main', JEE_ADV: 'JEE Advanced', MHT_CET: 'MHT CET', NEET: 'NEET' };
+
+// The workspace's topics as <optgroup>s by chapter. Only topics that can take questions are offered; `keep` (a
+// question's current topic) is listed even when it is no longer offered. Unsorted is listed only when asked for.
+function topicOptions(ws, opts) {
+  const { keep, unsorted } = opts || {};
+  const groups = new Map();
+  ws.topics.forEach((t) => {
+    if (t.id !== keep && (!t.active || (t.kind === 'unsorted' && !unsorted))) return;
+    const label = t.kind === 'unsorted' ? 'Not sorted yet' : (t.chapter || (t.kind === 'custom' ? 'Your own topics' : 'Other'));
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(t);
+  });
+  return [...groups].map(([label, ts]) => h('optgroup', { label }, ts.map((t) =>
+    h('option', { value: t.id }, t.name + (t.active ? '' : ' (not in your exams)')))));
+}
+
+function topicName(ws, id) { const t = ws.topics.find((x) => x.id === id); return t ? t.name : ''; }
+
 async function refreshWorkspaces() {
   state.workspaces = (await api('GET', '/api/workspaces')).workspaces;
 }
@@ -230,12 +249,24 @@ async function tabBank(ws, body) {
     Object.entries(filters).forEach(([k, v]) => { if (v) qs.set(k, v); });
     const data = await attempt(() => api('GET', `/api/ws/${ws.id}/questions?${qs}`));
     if (!data) return;
+    const rows = [];
     data.questions.forEach((q) => {
       const card = questionCard(ws, q, () => load(true));
-      if (!q.passage_id) { lastGroup = null; list.append(card); return; }
-      if (!lastGroup || lastGroup.id !== q.passage_id) { lastGroup = passageCard(ws, q, () => load(true)); list.append(lastGroup.el); }
+      if (!q.passage_id) {
+        lastGroup = null; list.append(card);
+        if (q.topic_kind === 'unsorted') rows.push(sortRow(ws, q, card, afterSort));
+        return;
+      }
+      if (!lastGroup || lastGroup.id !== q.passage_id) {
+        lastGroup = passageCard(ws, q, () => load(true)); list.append(lastGroup.el);
+        if (q.topic_kind === 'unsorted') rows.push(sortRow(ws, q, lastGroup.el, afterSort, lastGroup.el.querySelector('.q-meta')));
+      }
       lastGroup.add(card);
     });
+    if (rows.length) {
+      api('GET', `/api/ws/${ws.id}/topic-suggestions?ids=${rows.map((r) => r.qid).join(',')}`)
+        .then((res) => rows.forEach((r) => r.fill(res.suggestions[r.qid] || []))).catch(() => rows.forEach((r) => r.fill([])));
+    }
     offset += data.questions.length;
     more.hidden = offset >= data.total;
     count.textContent = data.total + (data.total === 1 ? ' question' : ' questions');
@@ -289,17 +320,48 @@ async function tabBank(ws, body) {
 
   const sel = (key, options) => h('select', { 'aria-label': key, onchange: (e) => { filters[key] = e.target.value; load(true); } },
     options.map(([v, l]) => h('option', { value: v }, l)));
+  const topicFilter = h('select', { 'aria-label': 'topic', onchange: (e) => { filters.topic = e.target.value; load(true); } },
+    h('option', { value: '' }, 'All topics'), topicOptions(ws, { unsorted: true }));
+
+  // Questions whose topic could not be decided wait in Unsorted; they are never put in a paper.
+  const unsorted = ws.topics.find((t) => t.kind === 'unsorted');
+  const unsortedBox = h('div');
+  function paintUnsorted() {
+    const n = unsorted ? unsorted.questions : 0;
+    if (!n) { unsortedBox.replaceChildren(); return; }
+    const sortBtn = h('button', { class: 'btn small', type: 'button', onclick: async () => {
+      sortBtn.disabled = true; sortBtn.textContent = 'Sorting\u2026';
+      const res = await attempt(() => api('POST', `/api/ws/${ws.id}/sort`, {}));
+      if (res) {
+        toast(res.moved ? `${res.moved} question${res.moved === 1 ? '' : 's'} sorted. ${res.left} still need you.` : 'None could be sorted with confidence. Choose their topics below.');
+        await refreshWorkspaces(); render();
+      } else { sortBtn.disabled = false; sortBtn.textContent = 'Sort automatically'; }
+    } }, 'Sort automatically');
+    unsortedBox.replaceChildren(h('div', { class: 'banner unsorted-banner' },
+      h('span', { class: 'grow' }, h('strong', {}, `${n} question${n === 1 ? '' : 's'} need a topic. `),
+        'They stay out of papers until you choose one.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => { topicFilter.value = String(unsorted.id); filters.topic = topicFilter.value; load(true); } }, 'Show them'),
+        sortBtn)));
+  }
+  paintUnsorted();
+  const afterSort = async (removeEl, n) => {
+    removeEl.remove();
+    if (unsorted) { unsorted.questions = Math.max(0, unsorted.questions - n); paintUnsorted(); }
+    refreshWorkspaces();
+  };
   let timer;
   const search = h('input', { type: 'search', placeholder: 'Search question text', 'aria-label': 'Search',
     oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { filters.q = e.target.value; load(true); }, 250); } });
 
   body.append(
+    unsortedBox,
     h('details', { class: 'card', open: true },
       h('summary', {}, h('strong', {}, 'Bank health by topic')),
       statsBox),
     h('div', { class: 'row spread', style: 'margin:1.2rem 0 0' },
       h('div', { class: 'row' },
-        sel('topic', [['', 'All topics']].concat(ws.topics.map((t) => [t.id, t.name]))),
+        topicFilter,
         sel('qtype', [['', 'All types']].concat(Object.entries(QTYPE), [['comprehension', 'Paragraph questions']])),
         sel('status', [['', 'Any state'], ['fresh', 'Fresh'], ['used', 'Used'], ['set_aside', 'Set aside']]),
         sel('source', [['', 'Any source'], ['new', 'My own questions'], ['pyq', 'Past-year papers']])),
@@ -323,6 +385,7 @@ function questionCard(ws, q, reload) {
   return h('article', { class: 'q' + (q.passage_id ? ' sub' : '') },
     h('div', { class: 'q-meta' }, q.passage_id ? chip('Question ' + q.passage_pos) : chip(q.topic), chip(QTYPE[q.qtype]), chip(LEVEL[q.difficulty]), chip(STATUS[q.status], q.status),
       q.difficulty_auto ? chip('Gemini', 'ai') : null,
+      q.topic_auto && !q.passage_id ? h('span', { class: 'chip ai', title: `Topic chosen by ${q.topic_auto === 2 ? 'Gemini' : 'keyword matching'} (${Math.round((q.topic_confidence || 0) * 100)}% sure)` }, q.topic_auto === 2 ? 'Topic: Gemini' : 'Topic: matched') : null,
       q.source === 'pyq' ? chip(q.source_ref ? 'PYQ: ' + q.source_ref : 'PYQ') : null,
       q.times_used ? chip('used ' + q.times_used + 'x') : null),
     mathText(q.text, 'div', 'q-text'),
@@ -337,6 +400,28 @@ function questionCard(ws, q, reload) {
         if (!confirm(q.passage_id ? 'Delete this question from its paragraph?' : 'Delete this question from the bank?')) return;
         if (await attempt(() => api('DELETE', `/api/ws/${ws.id}/questions/${q.id}`))) { toast('Question deleted.'); await refreshWorkspaces(); reload(); }
       } }, 'Delete')));
+}
+
+// Under an Unsorted question (or paragraph): the likely topics as one-tap buttons, and the full list.
+function sortRow(ws, q, cardEl, afterSort, anchor) {
+  const ids = [q.id];
+  const n = q.passage_id ? null : 1;
+  const sugBox = h('div', { class: 'row sug' }, h('span', { class: 'small muted' }, 'Finding likely topics\u2026'));
+  const pickSel = h('select', { 'aria-label': 'Topic for this question' }, h('option', { value: '' }, 'Choose a topic'), topicOptions(ws));
+  async function move(topicId) {
+    if (!topicId) return;
+    const res = await attempt(() => api('POST', `/api/ws/${ws.id}/questions/topic`, { ids, topic_id: Number(topicId) }));
+    if (res) { toast(`Moved to ${topicName(ws, Number(topicId))}.`); afterSort(cardEl, n || res.moved); }
+  }
+  const el = h('div', { class: 'sort-row' }, h('strong', { class: 'small' }, 'Choose its topic:'), sugBox,
+    h('div', { class: 'row' }, pickSel, h('button', { class: 'btn small primary', type: 'button', onclick: () => move(pickSel.value) }, 'Move')));
+  if (anchor) anchor.after(el); else cardEl.querySelector('.q-actions').before(el);
+  return {
+    qid: q.id,
+    fill: (sugs) => sugBox.replaceChildren(...(sugs.length
+      ? sugs.map((tid) => h('button', { class: 'btn small sug-btn', type: 'button', onclick: () => move(tid) }, topicName(ws, tid)))
+      : [h('span', { class: 'small muted' }, 'No likely topic found. Pick one from the list.')])),
+  };
 }
 
 // A paragraph and its questions, shown as one block. The questions are added to it as they load.
@@ -356,7 +441,7 @@ function passageCard(ws, q, reload) {
 }
 
 function passageEditForm(ws, q, onSaved) {
-  const topic = h('select', { required: true, value: q.topic_id }, ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+  const topic = h('select', { required: true, value: q.topic_id }, topicOptions(ws, { keep: q.topic_id }));
   const text = h('textarea', { required: true, value: q.passage_text, style: 'min-height:9rem' });
   const fig = figureControl(ws, q.passage_figure_id);
   const err = h('div', { class: 'error', role: 'alert' });
@@ -423,7 +508,7 @@ function questionForm(ws, q, onSaved) {
   const inPassage = !!(q && q.passage_id); // a question of a paragraph: same topic as the paragraph, no matrix
   const v = q || { topic_id: '', qtype: 'mcq_single', difficulty: 'auto', text: '', options: ['', '', '', ''], answer: '', solution: '', left: [], right: [] };
   const topic = h('select', { required: true, value: v.topic_id, disabled: inPassage }, h('option', { value: '' }, 'Choose a topic'),
-    ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+    topicOptions(ws, { keep: v.topic_id || null }));
   const qtype = h('select', { value: v.qtype }, Object.entries(QTYPE).filter(([k]) => !inPassage || PASSAGE_TYPES.includes(k))
     .map(([k, l]) => h('option', { value: k }, l)));
   const diff = h('select', { value: v.difficulty }, (inPassage ? [] : [['auto', 'Auto (Gemini)']])
@@ -506,7 +591,7 @@ function subQuestionEditor(no, onRemove) {
 }
 
 function passageForm(ws, onSaved) {
-  const topic = h('select', { required: true }, h('option', { value: '' }, 'Choose a topic'), ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+  const topic = h('select', { required: true }, h('option', { value: '' }, 'Choose a topic'), topicOptions(ws));
   const text = h('textarea', { required: true, style: 'min-height:9rem', placeholder: 'Paste or type the paragraph. Put formulas between dollar signs.' });
   const fig = figureControl(ws, null);
   const err = h('div', { class: 'error', role: 'alert' });
@@ -665,7 +750,7 @@ async function tabAdd(ws, body) {
     const paste = h('textarea', { style: 'font-family:monospace;min-height:7rem', placeholder: 'Or paste CSV rows here' });
     const file = h('input', { type: 'file', accept: '.csv,text/csv', onchange: async (e) => { const f = e.target.files[0]; if (f) paste.value = await f.text(); } });
     box.append(h('div', { class: 'card stack' }, h('h2', {}, 'Import a CSV file'),
-      h('p', { class: 'muted' }, 'Export your sheet from Excel as CSV. Columns: topic, type, question, option_a to option_d, answer, solution, and difficulty if you want to set it yourself. Leave difficulty empty and Gemini tags it. For matrix match questions use type matrix and fill the columns left and right, with the items separated by | and the answer like A-P,Q;B-R. Optional columns source (new or pyq) and source_ref override the choices below. Topic names must match the ones in this subject.'),
+      h('p', { class: 'muted' }, 'Export your sheet from Excel as CSV. Columns: topic, type, question, option_a to option_d, answer, solution, and difficulty if you want to set it yourself. Leave difficulty empty and Gemini tags it. For matrix match questions use type matrix and fill the columns left and right, with the items separated by | and the answer like A-P,Q;B-R. Optional columns source (new or pyq) and source_ref override the choices below. Topic names should match the ones in this subject; when the topic is empty or unknown, a topic is picked from the syllabus, and questions it is not sure about wait in Unsorted on the Questions tab.'),
       h('a', { href: '/sample_questions.csv', download: 'sample_questions.csv' }, 'Download a sample file'),
       src.el, field('CSV file', file), paste,
       h('div', {}, h('button', { class: 'btn primary', type: 'button', onclick: async () => {
@@ -673,6 +758,7 @@ async function tabAdd(ws, body) {
         if (!res) return;
         await refreshWorkspaces();
         put(result, h('div', { class: 'banner' }, `Added ${res.added} question${res.added === 1 ? '' : 's'}.` +
+          (res.unsorted ? ` ${res.unsorted} had no clear topic and wait in Unsorted on the Question bank tab.` : '') +
           (res.errors.length ? ` ${res.errors.length} row${res.errors.length === 1 ? '' : 's'} need attention:` : '')),
         res.errors.length ? h('ul', {}, res.errors.slice(0, 40).map((e) => h('li', {}, `Row ${e.row}: ${e.error}`))) : null);
       } }, 'Import questions')), result));
@@ -733,9 +819,18 @@ async function tabReview(ws, body, batchId) {
   const ui = readProgress();
   const unread = d.chunks - d.done.length;
 
+  // How the topic of a waiting question was chosen.
+  function topicChip(item) {
+    if (item.topic_unsorted) return chip('Topic not sure: check it', 'warn');
+    if (item.topic_how === 'keywords' || item.topic_how === 'ai') {
+      return h('span', { class: 'chip ai', title: `${Math.round((item.topic_confidence || 0) * 100)}% sure` }, item.topic_how === 'ai' ? 'Topic: Gemini' : 'Topic: matched');
+    }
+    return null;
+  }
+
   function reviewCard(item, inGroup) {
     const topic = h('select', { 'aria-label': 'Topic', value: item.topic_id || '' }, h('option', { value: '' }, 'Choose a topic'),
-      ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+      topicOptions(ws, { keep: item.topic_id || null }));
     const qtype = h('select', { 'aria-label': 'Type', value: item.qtype }, Object.entries(QTYPE).filter(([k]) => !inGroup || PASSAGE_TYPES.includes(k)).map(([k, l]) => h('option', { value: k }, l)));
     const diff = h('select', { 'aria-label': 'Difficulty', value: item.difficulty }, Object.entries(LEVEL).map(([k, l]) => h('option', { value: k }, l)));
     const text = h('textarea', { 'aria-label': 'Question', value: item.text });
@@ -774,7 +869,8 @@ async function tabReview(ws, body, batchId) {
       h('div', { class: 'rv-head' }, inGroup ? h('strong', {}, 'Question ' + inGroup) : h('label', { class: 'row', style: 'margin:0;font-weight:600' }, pick, 'Save'),
         inGroup ? null : chip(item.label), item.duplicate ? chip('Already in the bank', 'warn') : null,
         item.has_figure ? chip('Needs a figure' + (item.figure_note ? ': ' + item.figure_note : ''), 'warn') : null,
-        item.difficulty_ai ? chip('Gemini level', 'ai') : null, inGroup ? null : h('span', { class: 'small' }, source)),
+        item.difficulty_ai ? chip('Gemini level', 'ai') : null, inGroup ? null : topicChip(item),
+        inGroup ? null : h('span', { class: 'small' }, source)),
       h('div', { class: 'rv-grid' }, inGroup ? null : field('Topic', topic), field('Type', qtype), field('Difficulty', diff)),
       field('Question', text), mx.el, optBox,
       h('div', { class: 'grid2' }, h('div', {}, field('Correct answer', answer), answerNote), field('Solution', solution)),
@@ -793,8 +889,9 @@ async function tabReview(ws, body, batchId) {
   // Questions that share a paragraph are reviewed as one block and saved all together or not at all.
   function groupCard(items) {
     const first = items[0];
-    const topic = h('select', { 'aria-label': 'Topic', value: (items.find((i) => i.topic_id) || {}).topic_id || '' }, h('option', { value: '' }, 'Choose a topic'),
-      ws.topics.map((t) => h('option', { value: t.id }, t.name)));
+    const current = (items.find((i) => i.topic_id) || {}).topic_id || '';
+    const topic = h('select', { 'aria-label': 'Topic', value: current }, h('option', { value: '' }, 'Choose a topic'),
+      topicOptions(ws, { keep: current || null }));
     const text = h('textarea', { 'aria-label': 'Paragraph', value: first.passage, style: 'min-height:8rem' });
     const preview = h('div', { class: 'preview' });
     let timer;
@@ -906,19 +1003,52 @@ async function tabGenerate(ws, body) {
   const total = (tid, qtype) => { const t = typeStats(tid, qtype); return t.fresh + t.used; };
   const levelTotal = (tid, qtype, level) => (typeStats(tid, qtype).levels || {})[level] || 0;
 
-  const topicBox = h('div', { class: 'topics-grid' }, ws.topics.map((t) => {
+  // Topics by chapter (Unsorted and topics outside the institute's exams cannot be used). A chapter box picks
+  // all of its topics that have questions; chapters with no questions yet are tucked away below.
+  const chapters = new Map();
+  ws.topics.filter((t) => t.active && t.kind !== 'unsorted').forEach((t) => {
+    const label = t.chapter || (t.kind === 'custom' ? 'Your own topics' : 'Other');
+    if (!chapters.has(label)) chapters.set(label, []);
+    chapters.get(label).push(t);
+  });
+  const hasQs = (tid) => Object.values(byTopic[tid] || {}).some((x) => x.fresh + x.used > 0);
+  function topicPick(t) {
     const ty = byTopic[t.id] || {};
-    const has = Object.values(ty).some((x) => x.fresh + x.used > 0);
+    const has = hasQs(t.id);
     const s = (k) => (ty[k] ? ty[k].fresh : 0);
     const extras = (s('matrix') ? `, ${s('matrix')} matrix` : '') + (s('comprehension') ? `, ${s('comprehension')} paragraph${s('comprehension') === 1 ? '' : 's'}` : '');
-    const cb = h('input', { type: 'checkbox', disabled: !has, onchange: () => { paintPriorities(); updateAvail(); } });
+    const cb = h('input', { type: 'checkbox', disabled: !has, onchange: () => { paintPriorities(); updateAvail(); paintChapters(); } });
     picks.set(t.id, cb);
     return h('label', { class: 'topic-pick' + (has ? '' : ' off') }, cb, h('span', { class: 'grow' },
       h('strong', {}, t.name),
       h('div', { class: 'small muted' }, has
         ? `${s('mcq_single')} single, ${s('mcq_multi')} multiple, ${s('numerical')} numerical${extras} fresh`
         : 'no questions yet')));
-  }));
+  }
+  const chapterBoxes = [];
+  function chapterBlock(label, ts) {
+    const grid = h('div', { class: 'topics-grid' }, ts.map(topicPick));
+    const usable = ts.filter((t) => hasQs(t.id)).map((t) => t.id);
+    const all = h('input', { type: 'checkbox', disabled: !usable.length, 'aria-label': 'Whole chapter: ' + label, onchange: () => {
+      usable.forEach((tid) => { picks.get(tid).checked = all.checked; });
+      paintPriorities(); updateAvail(); paintChapters();
+    } });
+    chapterBoxes.push({ all, usable });
+    return h('fieldset', { class: 'chapter-pick' }, h('legend', {}, h('label', { class: 'row', style: 'margin:0' }, all, h('span', {}, label))), grid);
+  }
+  function paintChapters() {
+    chapterBoxes.forEach(({ all, usable }) => {
+      const n = usable.filter((tid) => picks.get(tid).checked).length;
+      all.checked = !!usable.length && n === usable.length;
+      all.indeterminate = n > 0 && n < usable.length;
+    });
+  }
+  const withQs = [...chapters].filter(([, ts]) => ts.some((t) => hasQs(t.id)));
+  const without = [...chapters].filter(([, ts]) => !ts.some((t) => hasQs(t.id)));
+  const topicBox = h('div', { class: 'stack' },
+    withQs.length ? withQs.map(([label, ts]) => chapterBlock(label, ts)) : h('p', { class: 'muted' }, 'No questions in the bank yet.'),
+    without.length ? h('details', {}, h('summary', { class: 'muted' }, `${without.length} chapter${without.length === 1 ? '' : 's'} with no questions yet`),
+      h('div', { class: 'stack', style: 'margin-top:.6rem' }, without.map(([label, ts]) => chapterBlock(label, ts)))) : null);
 
   function spec() { return state.templates.find((t) => t.id === Number(tplSelect.value)).spec; }
   function selectedTopics() { return [...picks].filter(([, cb]) => cb.checked).map(([id]) => id); }
@@ -1038,8 +1168,8 @@ async function tabGenerate(ws, body) {
   h('section', { class: 'step' }, h('div', { class: 'step-head' },
     h('span', { class: 'step-no' }, '1'), h('h2', {}, 'Choose topics'),
     h('div', { class: 'row', style: 'margin-left:auto' },
-      h('button', { class: 'btn small', type: 'button', onclick: () => { picks.forEach((cb) => { if (!cb.disabled) cb.checked = true; }); paintPriorities(); updateAvail(); } }, 'Select all'),
-      h('button', { class: 'btn small', type: 'button', onclick: () => { picks.forEach((cb) => { cb.checked = false; }); paintPriorities(); updateAvail(); } }, 'Clear'))),
+      h('button', { class: 'btn small', type: 'button', onclick: () => { picks.forEach((cb) => { if (!cb.disabled) cb.checked = true; }); paintPriorities(); updateAvail(); paintChapters(); } }, 'Select all'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => { picks.forEach((cb) => { cb.checked = false; }); paintPriorities(); updateAvail(); paintChapters(); } }, 'Clear'))),
     topicBox),
   h('section', { class: 'step' }, h('div', { class: 'step-head' },
     h('span', { class: 'step-no' }, '2'), h('h2', {}, 'Topic priority'),
@@ -1214,16 +1344,34 @@ function adminPeople(d, body) {
 }
 
 function adminSubjects(d, body) {
-  const subj = h('input', { type: 'text', placeholder: 'New subject name' });
-  body.append(h('div', { class: 'stack' }, d.subjects.map((s) => {
-    const topics = h('textarea', { placeholder: 'Add topics, one per line' });
-    return h('div', { class: 'card' }, h('h2', {}, s.name),
-      h('div', { class: 'row', style: 'margin:.8rem 0' }, s.topics.length ? s.topics.map((t) => h('span', { class: 'chip' }, t.name + (t.questions ? ` (${t.questions})` : ''), ' ',
-        h('button', { type: 'button', class: 'btn small', style: 'padding:0 .35rem;margin-left:.2rem', 'aria-label': 'Remove ' + t.name, disabled: t.questions > 0,
-          onclick: () => adminCall(() => api('DELETE', '/api/admin/topics/' + t.id), 'Topic removed.') }, '\u00d7'))) : h('span', { class: 'muted' }, 'No topics yet.')),
-      topics, h('button', { class: 'btn small', style: 'margin-top:.5rem', type: 'button', onclick: () => adminCall(() => api('POST', '/api/admin/topics', { subject_id: s.id, name: topics.value }), 'Topics added.') }, 'Add topics'));
-  }), h('form', { class: 'card', onsubmit: (ev) => { ev.preventDefault(); adminCall(() => api('POST', '/api/admin/subjects', { name: subj.value }), 'Subject added.'); } },
-  field('Add a subject', subj), h('button', { class: 'btn primary', type: 'submit' }, 'Add subject'))));
+  const exams = ((state.licence && state.licence.exams) || []).map((e) => EXAM_SHORT[e] || e);
+  body.append(h('p', { class: 'muted' }, 'Subjects and topics follow the official syllabus of your exams' + (exams.length ? ` (${exams.join(', ')})` : '') +
+    '. Syllabus topics cannot be changed here. Add your own topics under a subject when you need them.'),
+  h('div', { class: 'stack' }, d.subjects.map((s) => {
+    const master = s.topics.filter((t) => t.kind === 'master');
+    const custom = s.topics.filter((t) => t.kind === 'custom');
+    const unsorted = s.topics.find((t) => t.kind === 'unsorted');
+    const chapters = new Map();
+    master.forEach((t) => { if (!chapters.has(t.chapter)) chapters.set(t.chapter, []); chapters.get(t.chapter).push(t); });
+    const names = h('textarea', { placeholder: 'Your topics, one per line', 'aria-label': 'New topics for ' + s.name });
+    const chapter = h('input', { type: 'text', placeholder: 'Chapter (optional)', 'aria-label': 'Chapter', list: 'chapters-' + s.id });
+    return h('div', { class: 'card' }, h('div', { class: 'row spread' }, h('h2', {}, s.name),
+      unsorted && unsorted.questions ? chip(`${unsorted.questions} unsorted`, 'warn') : null),
+    master.length ? h('details', { class: 'syllabus' },
+      h('summary', {}, `Syllabus: ${master.filter((t) => t.active).length} topics in ${chapters.size} chapters`),
+      [...chapters].map(([ch, ts]) => h('div', { class: 'syl-chapter' }, h('h3', {}, ch),
+        h('ul', {}, ts.map((t) => h('li', { class: t.active ? '' : 'muted' }, t.name,
+          t.questions ? h('span', { class: 'small muted' }, ` (${t.questions})`) : null,
+          h('span', { class: 'exams' }, t.exams.map((e) => h('span', { class: 'chip tiny' + (t.active ? '' : ' off') }, EXAM_SHORT[e] || e))),
+          t.active ? null : h('span', { class: 'small' }, ' not in your exams'))))))) : null,
+    h('h3', { style: 'margin-top:1rem' }, 'Your own topics'),
+    h('div', { class: 'row', style: 'margin:.5rem 0' }, custom.length ? custom.map((t) => h('span', { class: 'chip' }, (t.chapter ? t.chapter + ': ' : '') + t.name + (t.questions ? ` (${t.questions})` : ''), ' ',
+      h('button', { type: 'button', class: 'btn small', style: 'padding:0 .35rem;margin-left:.2rem', 'aria-label': 'Remove ' + t.name, disabled: t.questions > 0,
+        onclick: () => adminCall(() => api('DELETE', '/api/admin/topics/' + t.id), 'Topic removed.') }, '\u00d7'))) : h('span', { class: 'muted small' }, 'None yet.')),
+    h('datalist', { id: 'chapters-' + s.id }, [...chapters.keys()].map((c) => h('option', { value: c }))),
+    h('div', { class: 'stack', style: 'gap:.5rem' }, chapter, names),
+    h('button', { class: 'btn small', style: 'margin-top:.5rem', type: 'button', onclick: () => adminCall(() => api('POST', '/api/admin/topics', { subject_id: s.id, name: names.value, chapter: chapter.value }), 'Topics added.') }, 'Add topics'));
+  })));
 }
 
 function adminFormats(d, body) {

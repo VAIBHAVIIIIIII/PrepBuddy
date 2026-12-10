@@ -1,0 +1,57 @@
+# subject: biology | Biology
+# Format: "== Chapter | class" then "Topic | exams | official keywords; ... + extra matching words; ..."
+# Exams: C = MHT CET 2026, N = NEET UG 2026 (JEE has no biology). See SOURCES.md.
+
+== Diversity in Living World | 11
+Living world and taxonomy | N | what is living; biodiversity; need for classification; taxonomy and systematics; concept of species; taxonomical hierarchy; binomial nomenclature + taxon; genus; herbarium; taxonomic
+Biological classification | N | five kingdom classification; monera; protista; fungi; lichens; viruses and viroids + bacteria; kingdom; prions; mycoplasma
+Plant kingdom | N | classification of plants; algae; bryophytes; pteridophytes; gymnosperms + moss; fern; alternation of generations
+Animal kingdom | N | classification of animals; nonchordate up to phyla; chordate up to classes + phylum; coelom; notochord; mammalia; arthropoda; porifera
+
+== Structural Organisation in Animals and Plants | 11
+Morphology and anatomy of flowering plants | N | morphology and modifications; tissues; anatomy of flowering plants; root; stem; leaf; inflorescence; cymose and racemose; flower; fruit; seed; malvaceae; cruciferae; leguminosae; compositae; gramineae + meristem; xylem; phloem; placentation; aestivation; vascular bundle
+Structural organisation in animals | N | animal tissues; epithelial; connective; morphology, anatomy and functions of different systems of frog + frog; cockroach; tissue
+
+== Cell Structure and Function | 11
+Cell structure | N | cell theory; prokaryotic and eukaryotic cell; plant cell and animal cell; cell envelope; cell membrane; cell wall; cell organelles; endomembrane system; endoplasmic reticulum; golgi bodies; lysosomes; vacuoles; mitochondria; ribosomes; plastids; micro bodies; cytoskeleton; cilia; flagella; centrioles; nucleus; chromatin; nucleolus + organelle; fluid mosaic; chloroplast
+Biomolecules | CN | biomolecules; proteins; carbohydrates; lipids; nucleic acids; enzymes; enzyme action; classification and nomenclature of enzymes + enzyme; amino acid; competitive inhibitor; polysaccharide
+Cell cycle and cell division | N | cell cycle; mitosis; meiosis + prophase; metaphase; anaphase; crossing over; interphase
+
+== Plant Physiology | 11
+Photosynthesis | N | photosynthesis; autotrophic nutrition; pigments; photochemical and biosynthetic phases; cyclic and non cyclic photophosphorylation; chemiosmotic hypothesis; photorespiration; c3 and c4 pathways; factors affecting photosynthesis + calvin cycle; rubisco; chlorophyll; light reaction; kranz
+Respiration in plants | CN | exchange of gases; cellular respiration; glycolysis; fermentation; tca cycle; electron transport system; number of atp molecules; amphibolic pathways; respiratory quotient; respiration and energy transfer + krebs cycle; atp; pyruvate; oxidative phosphorylation
+Plant growth and development | CN | seed germination; phases of plant growth; plant growth rate; differentiation, dedifferentiation and redifferentiation; growth regulators; auxin; gibberellin; cytokinin; ethylene; aba + plant hormone; photoperiodism; vernalisation; dormancy
+Plant water relations and mineral nutrition | C | plant water relation; mineral nutrition + transpiration; osmosis; water potential; nitrogen fixation; stomata; root pressure
+
+== Human Physiology | 11
+Breathing and exchange of gases | CN | respiratory organs; respiratory system in humans; mechanism of breathing; exchange of gases; transport of gases; regulation of respiration; respiratory volumes; asthma; emphysema; occupational respiratory disorders + lungs; alveoli; tidal volume; vital capacity; haemoglobin
+Body fluids and circulation | CN | composition of blood; blood groups; coagulation of blood; lymph; human circulatory system; structure of human heart; blood vessels; cardiac cycle; cardiac output; ecg; double circulation; regulation of cardiac activity; hypertension; coronary artery disease; angina pectoris; heart failure + heart; plasma; rbc; wbc; platelets; sa node
+Excretion and osmoregulation | CN | ammonotelism; ureotelism; uricotelism; human excretory system; urine formation; osmoregulation; regulation of kidney function; renin-angiotensin; atrial natriuretic factor; adh; diabetes insipidus; uraemia; renal failure; renal calculi; nephritis; dialysis + kidney; nephron; glomerulus; loop of henle
+Locomotion and movement | N | types of movement; ciliary; flagellar; muscular; skeletal muscle; contractile proteins; muscle contraction; skeletal system; joints; myasthenia gravis; tetany; muscular dystrophy; arthritis; osteoporosis; gout + sarcomere; actin; myosin; bone
+Neural control and coordination | CN | neuron and nerves; central nervous system; peripheral nervous system; visceral nervous system; generation and conduction of nerve impulse + synapse; brain; action potential; reflex
+Chemical coordination and regulation | CN | endocrine glands and hormones; hypothalamus; pituitary; pineal; thyroid; parathyroid; adrenal; pancreas; gonads; mechanism of hormone action; dwarfism; acromegaly; cretinism; goiter; exophthalmic goiter; diabetes; addison's disease + hormone; insulin; endocrine
+Human nutrition | C | human nutrition + digestion; digestive system; enzyme of digestion; absorption
+
+== Reproduction | 12
+Sexual reproduction in flowering plants | CN | flower structure; male and female gametophytes; pollination; outbreeding devices; pollen-pistil interaction; double fertilization; endosperm and embryo; seed and fruit; apomixis; parthenocarpy; polyembryony + pollen; ovule; embryo sac; microsporogenesis
+Human reproduction | CN | male and female reproductive systems; testis and ovary; gametogenesis; spermatogenesis; oogenesis; menstrual cycle; fertilisation; blastocyst; implantation; pregnancy; placenta; parturition; lactation + sperm; ovum; corpus luteum; lh; fsh
+Reproductive health | CN | reproductive health; sexually transmitted diseases; birth control; contraception; medical termination of pregnancy; amniocentesis; infertility; assisted reproductive technologies; ivf; zift; gift + contraceptive; iud
+
+== Genetics and Evolution | 12
+Principles of inheritance and variation | CN | mendelian inheritance; incomplete dominance; co-dominance; multiple alleles; inheritance of blood groups; pleiotropy; polygenic inheritance; chromosome theory of inheritance; sex determination; linkage and crossing over; sex linked inheritance; haemophilia; colour blindness; thalassemia; down's syndrome; turner's and klinefelter's syndromes + monohybrid; dihybrid; phenotypic ratio; genotype; allele; test cross
+Molecular basis of inheritance | CN | dna as genetic material; structure of dna and rna; dna packaging; dna replication; central dogma; transcription; genetic code; translation; gene expression and regulation; lac operon; human genome project; dna fingerprinting; protein biosynthesis + codon; mrna; trna; replication fork; nucleosome
+Evolution | CN | origin of life; biological evolution; evidences for biological evolution; darwin's contribution; modern synthetic theory; mutation and recombination; natural selection; gene flow and genetic drift; hardy-weinberg's principle; adaptive radiation; human evolution + homologous organs; analogous; speciation
+
+== Biology and Human Welfare | 12
+Human health and disease | CN | health and disease; pathogens; parasites; malaria; filariasis; ascariasis; typhoid; pneumonia; common cold; amoebiasis; ring worm; dengue; chikungunya; immunology; vaccines; cancer; hiv and aids; drug and alcohol abuse; tobacco abuse + antibody; immunity; plasmodium; antigen
+Microbes in human welfare | CN | microbes in household food processing; industrial production; sewage treatment; energy generation; biocontrol agents; biofertilizers + biogas; antibiotic; lactobacillus
+Enhancement of food production | C | enhancement of food production + plant breeding; animal husbandry; tissue culture; single cell protein; apiculture
+
+== Biotechnology and Its Applications | 12
+Biotechnology principles and processes | CN | principles and process of biotechnology; genetic engineering; recombinant dna technology + restriction enzyme; plasmid; vector; pcr; gel electrophoresis; cloning
+Biotechnology applications | CN | human insulin; vaccine production; gene therapy; genetically modified organisms; bt crops; transgenic animals; biosafety; biopiracy; patents + gmo; rna interference
+
+== Ecology and Environment | 12
+Organisms and populations | CN | organisms and environment; population interactions; mutualism; competition; predation; parasitism; population attributes; growth; birth rate and death rate; age distribution + population growth; logistic; commensalism
+Ecosystem | CN | ecosystem; patterns; components; productivity and decomposition; energy flow; pyramids of number, biomass, energy + food chain; trophic level; ecological succession
+Biodiversity and conservation | CN | concept of biodiversity; patterns of biodiversity; importance of biodiversity; loss of biodiversity; biodiversity conservation; hotspots; endangered organisms; extinction; red data book; biosphere reserves; national parks and sanctuaries; sacred groves + in situ; ex situ; species richness

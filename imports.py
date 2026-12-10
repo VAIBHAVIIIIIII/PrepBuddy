@@ -19,6 +19,7 @@ import ai
 import db
 import tenancy
 import engine
+import syllabus
 import figures
 
 PAGES_PER_CHUNK = 3
@@ -175,7 +176,8 @@ def extract_chunk(conn, batch_id, index):
     if not path:
         raise engine.EngineError("The stored file for these pages is missing. Upload it again.")
     topics = {r["name"].lower(): (r["id"], r["name"]) for r in conn.execute(
-        "SELECT id, name FROM topics WHERE subject_id = ? ORDER BY name", (ws["subject_id"],))}
+        "SELECT id, name FROM topics WHERE subject_id = ? AND active = 1 AND kind != 'unsorted' ORDER BY pos, name",
+        (ws["subject_id"],))}
     with open(path, "rb") as fh:
         data = fh.read()
     rows = ai.extract_questions(ws["subject_name"], [name for _, name in topics.values()], mime, data)  # may raise AiError
@@ -208,9 +210,31 @@ def extract_chunk(conn, batch_id, index):
         seen.add(key)
         conn.execute("INSERT INTO staged_questions (batch_id, chunk, data) VALUES (?, ?, ?)",
                      (batch_id, index, json.dumps(item)))
+    _tag_staged(conn, ws, batch_id, index)
     done.append(index)
     conn.execute("UPDATE import_batches SET done_chunks = ? WHERE id = ?", (json.dumps(sorted(done)), batch_id))
     return {"chunk": index, "chunks": batch["chunks"], "found": len(rows)}
+
+
+def _tag_staged(conn, ws, batch_id, index):
+    """Staged questions whose topic Gemini did not name from the list: keyword match, then one text-only Gemini
+    batch, else Unsorted. A paragraph's questions share one topic."""
+    rows = conn.execute("SELECT id, data FROM staged_questions WHERE batch_id = ? AND chunk = ?", (batch_id, index)).fetchall()
+    items = [(r["id"], json.loads(r["data"])) for r in rows]
+    units = {}
+    for sid, it in items:
+        key = it.get("passage_key") or f"q{sid}"
+        units.setdefault(key, []).append((sid, it))
+    todo = [members for members in units.values() if not all(it.get("topic_id") for _, it in members)]
+    if not todo:
+        return
+    texts = [" ".join([members[0][1].get("passage") or ""] + [it["text"] for _, it in members]) for members in todo]
+    tags = syllabus.tag_questions(conn, ws["subject_id"], texts)
+    for members, tag in zip(todo, tags):
+        for sid, it in members:
+            it.update(topic_id=tag["topic_id"], topic_how=tag["how"], topic_confidence=tag["confidence"],
+                      topic_suggestions=tag["suggestions"], topic_unsorted=tag["how"] == "unsorted")
+            conn.execute("UPDATE staged_questions SET data = ? WHERE id = ?", (json.dumps(it), sid))
 
 
 def batch_detail(conn, batch_id):
@@ -261,6 +285,10 @@ def save_items(conn, batch_id, items, groups=None):
         try:
             q = engine.clean_question(conn, ws, _question_data(it))  # difficulty must be a real level here
             q["difficulty_auto"] = 1 if it.get("difficulty_ai") else 0
+            staged = json.loads(conn.execute("SELECT data FROM staged_questions WHERE id = ?", (sid,)).fetchone()[0])
+            if staged.get("topic_how") in ("keywords", "ai") and q["topic_id"] == staged.get("topic_id"):
+                q["topic_auto"] = 1 if staged["topic_how"] == "keywords" else 2
+                q["topic_confidence"] = staged.get("topic_confidence")
             q["source"], q["source_ref"] = source, source_ref
             engine._insert_question(conn, batch["workspace_id"], q)
             conn.execute("UPDATE staged_questions SET status = 'saved' WHERE id = ?", (sid,))

@@ -286,3 +286,19 @@ table.matrix th { font-weight: 700; background: var(--mist, transparent); }
 
 /* an element with the hidden attribute must stay hidden even when a class sets display */
 [hidden] { display: none !important; }
+
+/* ---------- syllabus topics (phase 2) ---------- */
+.unsorted-banner { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: 1rem; }
+.sort-row { border-top: 1px dashed var(--line); margin-top: .7rem; padding-top: .7rem; display: flex; flex-direction: column; gap: .5rem; }
+.sort-row select { max-width: 100%; flex: 1 1 14rem; min-width: 0; }
+.sort-row .sug { gap: .4rem; }
+.sug-btn { white-space: normal; text-align: left; }
+.chapter-pick { border: 1px solid var(--line); border-radius: 14px; padding: .4rem .8rem .8rem; margin: 0; min-width: 0; }
+.chapter-pick legend { font-weight: 700; padding: 0 .3rem; }
+.syllabus summary { cursor: pointer; margin: .6rem 0; }
+.syl-chapter h3 { font-size: .95rem; margin: .8rem 0 .3rem; }
+.syl-chapter ul { margin: 0; padding-left: 1.1rem; }
+.syl-chapter li { margin: .15rem 0; }
+.syl-chapter .exams { display: inline-flex; flex-wrap: wrap; gap: .2rem; margin-left: .4rem; vertical-align: middle; }
+.chip.tiny { font-size: .68rem; padding: .05rem .4rem; }
+.chip.tiny.off { opacity: .45; }

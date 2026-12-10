@@ -22,6 +22,7 @@ import re
 import time
 
 import ai
+import syllabus
 import figures
 
 QTYPES = ("mcq_single", "mcq_multi", "numerical", "matrix")
@@ -107,9 +108,25 @@ def matrix_parts(extra):
     return list(data.get("left") or []), list(data.get("right") or [])
 
 
-def clean_question(conn, ws, data, allow_auto=False, in_passage=False):
+def check_topic(conn, ws, topic_id, keep=None):
+    """A topic of the workspace's subject that may hold questions: a master topic of the institute's exams, a custom
+    topic, or Unsorted. `keep` is a question's current topic, which it may keep even if it is no longer offered."""
+    try:
+        topic_id = int(topic_id)
+    except (TypeError, ValueError):
+        raise EngineError(f"Choose a topic from {ws['subject_name']}.")
+    row = conn.execute("SELECT id, name, active FROM topics WHERE id = ? AND subject_id = ?", (topic_id, ws["subject_id"])).fetchone()
+    if not row:
+        raise EngineError(f"Choose a topic from {ws['subject_name']}.")
+    if not row["active"] and topic_id != keep:
+        raise EngineError(f"'{row['name']}' is not part of the exams your institute has. Choose another topic.")
+    return row
+
+
+def clean_question(conn, ws, data, allow_auto=False, in_passage=False, allow_no_topic=False, keep_topic=None):
     """Validate and normalise question fields coming from a form or a CSV row.
-    With allow_auto, an empty or 'auto' difficulty is left as None for Gemini to tag."""
+    With allow_auto, an empty or 'auto' difficulty is left as None for Gemini to tag.
+    With allow_no_topic, a missing or unknown topic gives topic_id None, for the topic matcher to fill in."""
     text = (data.get("text") or "").strip()
     if not text:
         raise EngineError("The question text is empty.")
@@ -124,17 +141,19 @@ def clean_question(conn, ws, data, allow_auto=False, in_passage=False):
     if difficulty is None and not auto:
         raise EngineError("Difficulty must be easy, medium or hard (or 1, 2, 3), or auto for Gemini.")
     topic = data.get("topic_id")
-    if topic is None and data.get("topic"):
-        row = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ?",
+    if topic in (None, "") and data.get("topic"):
+        row = conn.execute("SELECT id FROM topics WHERE subject_id = ? AND name = ? AND active = 1",
                            (ws["subject_id"], str(data["topic"]).strip())).fetchone()
         topic = row["id"] if row else None
-        if topic is None:
+        if topic is None and not allow_no_topic:
             raise EngineError(f"Topic '{data['topic']}' is not in {ws['subject_name']}. Ask the admin to add it.")
-    if topic is None or not conn.execute("SELECT 1 FROM topics WHERE id = ? AND subject_id = ?",
-                                         (topic, ws["subject_id"])).fetchone():
-        raise EngineError(f"Choose a topic from {ws['subject_name']}.")
-    topic_name = conn.execute("SELECT name FROM topics WHERE id = ?", (topic,)).fetchone()["name"]
-    out = {"topic_id": int(topic), "topic_name": topic_name, "qtype": qtype, "difficulty": difficulty,
+    if topic in (None, "") and allow_no_topic:
+        topic_id, topic_name = None, ""
+    else:
+        trow = check_topic(conn, ws, topic, keep_topic)
+        topic_id, topic_name = trow["id"], trow["name"]
+    out = {"topic_id": topic_id, "topic_name": topic_name, "qtype": qtype, "difficulty": difficulty,
+           "topic_auto": 0, "topic_confidence": None,
            "difficulty_auto": 1 if auto else 0, "text": text, "text_key": text_key(text), "extra": "",
            "figure_id": figures.check_owned(conn, data.get("figure_id"), ws["id"]),
            "solution": (data.get("solution") or "").strip(), "opt_a": "", "opt_b": "", "opt_c": "", "opt_d": ""}
@@ -184,12 +203,12 @@ def _insert_question(conn, ws_id, q):
         cur = conn.execute(
             """INSERT INTO questions (workspace_id, topic_id, qtype, difficulty, difficulty_auto, text, text_key,
                opt_a, opt_b, opt_c, opt_d, answer, solution, source, source_ref, figure_id,
-               extra, passage_id, passage_pos)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               extra, passage_id, passage_pos, topic_auto, topic_confidence)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ws_id, q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], q["text_key"],
              q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"],
              "pyq" if q.get("source") == "pyq" else "new", str(q.get("source_ref") or "")[:200], q.get("figure_id"),
-             q["extra"], q.get("passage_id"), q.get("passage_pos", 0)))
+             q["extra"], q.get("passage_id"), q.get("passage_pos", 0), q.get("topic_auto", 0), q.get("topic_confidence")))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("This question is already in the bank.")
@@ -208,13 +227,16 @@ def add_question(conn, ws_id, data):
 
 def update_question(conn, ws_id, qid, data):
     ws = workspace_row(conn, ws_id)
-    row = conn.execute("SELECT passage_id FROM questions WHERE id = ? AND workspace_id = ?", (qid, ws_id)).fetchone()
+    row = conn.execute("SELECT passage_id, topic_id, topic_auto, topic_confidence FROM questions WHERE id = ? AND workspace_id = ?",
+                       (qid, ws_id)).fetchone()
     if not row:
         raise EngineError("Question not found.")
     in_passage = row["passage_id"] is not None
     if in_passage:  # a paragraph question keeps its paragraph's topic
         data = dict(data, topic_id=conn.execute("SELECT topic_id FROM passages WHERE id = ?", (row["passage_id"],)).fetchone()[0])
-    q = clean_question(conn, ws, data, allow_auto=not in_passage, in_passage=in_passage)
+    q = clean_question(conn, ws, data, allow_auto=not in_passage, in_passage=in_passage, keep_topic=row["topic_id"])
+    if q["topic_id"] == row["topic_id"]:  # unchanged: keep how it was tagged
+        q["topic_auto"], q["topic_confidence"] = row["topic_auto"], row["topic_confidence"]
     if q["difficulty"] is None:
         q["difficulty"] = ai_tag(ws, [q])[0]
         q["difficulty_auto"] = 1
@@ -223,9 +245,11 @@ def update_question(conn, ws_id, qid, data):
     try:
         conn.execute(
             """UPDATE questions SET topic_id=?, qtype=?, difficulty=?, difficulty_auto=?, text=?, text_key=?,
-               opt_a=?, opt_b=?, opt_c=?, opt_d=?, answer=?, solution=?, figure_id=?, extra=? WHERE id=?""",
+               opt_a=?, opt_b=?, opt_c=?, opt_d=?, answer=?, solution=?, figure_id=?, extra=?, topic_auto=?,
+               topic_confidence=? WHERE id=?""",
             (q["topic_id"], q["qtype"], q["difficulty"], q["difficulty_auto"], q["text"], q["text_key"],
-             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["figure_id"], q["extra"], qid))
+             q["opt_a"], q["opt_b"], q["opt_c"], q["opt_d"], q["answer"], q["solution"], q["figure_id"], q["extra"],
+             q["topic_auto"], q["topic_confidence"], qid))
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise EngineError("Another question in the bank has the same text.")
@@ -285,11 +309,8 @@ def _base_key(stored_key):
     return stored_key.split("||", 1)[1] if "||" in stored_key else stored_key
 
 
-def _check_topic(conn, ws, topic_id):
-    row = conn.execute("SELECT id FROM topics WHERE id = ? AND subject_id = ?", (topic_id, ws["subject_id"])).fetchone()
-    if not row:
-        raise EngineError(f"Choose a topic from {ws['subject_name']}.")
-    return int(topic_id)
+def _check_topic(conn, ws, topic_id, keep=None):
+    return check_topic(conn, ws, topic_id, keep)["id"]
 
 
 def create_passage(conn, ws_id, data):
@@ -375,7 +396,7 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
     if not reader.fieldnames:
         raise EngineError("The CSV file is empty.")
     fields = {f.strip().lower(): f for f in reader.fieldnames if f}
-    for needed in ("topic", "type", "question", "answer"):  # difficulty may be left empty for Gemini
+    for needed in ("type", "question", "answer"):  # difficulty may be left empty for Gemini; topic is matched if empty
         if needed not in fields:
             raise EngineError(f"The CSV is missing the '{needed}' column.")
     get = lambda row, name: (row.get(fields.get(name, ""), "") or "").strip()
@@ -389,7 +410,7 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
                 "opt_c": get(row, "option_c"), "opt_d": get(row, "option_d"),
                 "left": [s for s in get(row, "left").split("|")], "right": [s for s in get(row, "right").split("|")]}
         try:
-            q = clean_question(conn, ws, data, allow_auto=True)
+            q = clean_question(conn, ws, data, allow_auto=True, allow_no_topic=True)
             row_source = get(row, "source").lower()
             q["source"] = "pyq" if (row_source or source) == "pyq" else "new"
             q["source_ref"] = get(row, "source_ref") or source_ref
@@ -404,6 +425,16 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
         except EngineError as exc:
             errors.append({"row": number, "error": str(exc)})
 
+    # Rows without a known topic: keyword matching first, Gemini (text only) for the rest, else Unsorted.
+    untopiced = [(number, q) for number, q in pending if q["topic_id"] is None]
+    if untopiced:
+        tags = syllabus.tag_questions(conn, ws["subject_id"], [q["text"] for _, q in untopiced])
+        for (number, q), tag in zip(untopiced, tags):
+            q["topic_id"] = tag["topic_id"]
+            q["topic_auto"] = {"keywords": 1, "ai": 2}.get(tag["how"], 0)
+            q["topic_confidence"] = tag["confidence"]
+            q["topic_name"] = conn.execute("SELECT name FROM topics WHERE id = ?", (tag["topic_id"],)).fetchone()[0]
+
     # One Gemini pass for every row whose difficulty column was empty or 'auto'.
     need_ai = [(number, q) for number, q in pending if q["difficulty"] is None]
     if need_ai:
@@ -415,13 +446,15 @@ def import_csv(conn, ws_id, csv_text, source="new", source_ref="", figures_dir=N
             for (number, q), level in zip(need_ai, levels):
                 q["difficulty"], q["difficulty_auto"] = level, 1
 
+    unsorted = 0
     for number, q in pending:
         try:
             _insert_question(conn, ws_id, q)
             added += 1
+            unsorted += q.get("topic_auto") == 0 and q.get("topic_confidence") is not None
         except EngineError as exc:
             errors.append({"row": number, "error": str(exc)})
-    return {"added": added, "errors": errors}
+    return {"added": added, "errors": errors, "unsorted": unsorted}
 
 
 def restore_workspace(conn, ws_id, entry, figures_dir=None):
@@ -618,9 +651,10 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
     topic_ids = [int(t) for t in topic_ids]
     if not topic_ids:
         raise EngineError("Select at least one topic.")
-    valid = {r["id"] for r in conn.execute("SELECT id FROM topics WHERE subject_id = ?", (ws["subject_id"],))}
+    valid = {r["id"] for r in conn.execute("SELECT id FROM topics WHERE subject_id = ? AND active = 1 AND kind != 'unsorted'",
+                                           (ws["subject_id"],))}
     if any(t not in valid for t in topic_ids):
-        raise EngineError(f"Only {ws['subject_name']} topics can be used in this workspace.")
+        raise EngineError(f"Only {ws['subject_name']} topics of your institute's exams can be used (not Unsorted).")
     seed = int(seed) if seed not in (None, "") else random.SystemRandom().randrange(1, 2 ** 31)
     rng = random.Random(seed)
     mix = {int(k): float(v) for k, v in spec.get("difficulty_mix", {}).items()} or {1: .3, 2: .5, 3: .2}
@@ -912,3 +946,88 @@ def paper_detail(conn, paper_id):
             "subject": paper["subject_name"], "batch": paper["batch_name"], "topics": topics,
             "sections": sections, "total_marks": total, "notes": json.loads(paper["notes"]),
             "replacements": n_replaced, "created_at": paper["created_at"], "finalized_at": paper["finalized_at"]}
+
+
+# ----------------------------------------------------------------------------------------------
+# Sorting questions into topics (the Unsorted list, and old custom topics)
+# ----------------------------------------------------------------------------------------------
+
+def _units(conn, ws_id, qids):
+    """Group question ids into units: a single question, or a whole paragraph (which moves as one)."""
+    units, seen = [], set()
+    for qid in qids:
+        row = conn.execute("SELECT id, passage_id FROM questions WHERE id = ? AND workspace_id = ?", (int(qid), ws_id)).fetchone()
+        if not row or row["id"] in seen:
+            continue
+        if row["passage_id"]:
+            members = [r["id"] for r in conn.execute("SELECT id FROM questions WHERE passage_id = ? ORDER BY passage_pos", (row["passage_id"],))]
+            seen.update(members)
+            units.append({"passage_id": row["passage_id"], "ids": members})
+        else:
+            seen.add(row["id"])
+            units.append({"passage_id": None, "ids": [row["id"]]})
+    return units
+
+
+def _unit_text(conn, unit):
+    parts = []
+    if unit["passage_id"]:
+        parts.append(conn.execute("SELECT text FROM passages WHERE id = ?", (unit["passage_id"],)).fetchone()[0])
+    for qid in unit["ids"]:
+        r = conn.execute("SELECT text, opt_a, opt_b, opt_c, opt_d, extra FROM questions WHERE id = ?", (qid,)).fetchone()
+        parts += [r["text"], r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"], " ".join(sum(matrix_parts(r["extra"]), []))]
+    return " ".join(p for p in parts if p)
+
+
+def _move(conn, unit, topic_id, how=0, confidence=None):
+    marks = ",".join("?" * len(unit["ids"]))
+    conn.execute(f"UPDATE questions SET topic_id = ?, topic_auto = ?, topic_confidence = ? WHERE id IN ({marks})",
+                 [topic_id, how, confidence] + unit["ids"])
+    if unit["passage_id"]:
+        conn.execute("UPDATE passages SET topic_id = ? WHERE id = ?", (topic_id, unit["passage_id"]))
+
+
+def set_topic(conn, ws_id, qids, topic_id):
+    """The teacher puts questions (paragraphs move whole) into a topic. Returns how many questions moved."""
+    ws = workspace_row(conn, ws_id)
+    topic_id = _check_topic(conn, ws, topic_id)
+    moved = 0
+    for unit in _units(conn, ws_id, qids):
+        _move(conn, unit, topic_id)
+        moved += len(unit["ids"])
+    return moved
+
+
+def topic_suggestions(conn, ws_id, qids):
+    """Up to three likely topics for each question (keywords only, so it is instant). {qid: [topic ids]}"""
+    ws = workspace_row(conn, ws_id)
+    out = {}
+    for unit in _units(conn, ws_id, qids):
+        tag = syllabus.tag_questions(conn, ws["subject_id"], [_unit_text(conn, unit)], use_ai=False)[0]
+        ids = ([tag["topic_id"]] if tag["how"] != "unsorted" else []) + tag["suggestions"]
+        ids = list(dict.fromkeys(ids))[:3]
+        for qid in unit["ids"]:
+            out[qid] = ids
+    return out
+
+
+def auto_sort(conn, ws_id, topic_id=None, use_ai=True, limit=60):
+    """Re-run topic matching on the Unsorted questions (or on one custom topic's questions) and move only the
+    confident ones. Returns {"checked", "moved", "left"}."""
+    ws = workspace_row(conn, ws_id)
+    unsorted = syllabus.unsorted_topic(conn, ws["subject_id"])
+    source = unsorted if topic_id is None else int(topic_id)
+    row = conn.execute("SELECT kind FROM topics WHERE id = ? AND subject_id = ?", (source, ws["subject_id"])).fetchone()
+    if not row or row["kind"] == "master":
+        raise EngineError("Only Unsorted and your own custom topics can be sorted automatically.")
+    qids = [r["id"] for r in conn.execute("SELECT id FROM questions WHERE workspace_id = ? AND topic_id = ? ORDER BY id LIMIT ?",
+                                          (ws_id, source, int(limit)))]
+    units = _units(conn, ws_id, qids)
+    tags = syllabus.tag_questions(conn, ws["subject_id"], [_unit_text(conn, u) for u in units], use_ai=use_ai)
+    moved = 0
+    for unit, tag in zip(units, tags):
+        if tag["how"] != "unsorted":
+            _move(conn, unit, tag["topic_id"], 1 if tag["how"] == "keywords" else 2, tag["confidence"])
+            moved += len(unit["ids"])
+    left = conn.execute("SELECT COUNT(*) FROM questions WHERE workspace_id = ? AND topic_id = ?", (ws_id, source)).fetchone()[0]
+    return {"checked": sum(len(u["ids"]) for u in units), "moved": moved, "left": left}

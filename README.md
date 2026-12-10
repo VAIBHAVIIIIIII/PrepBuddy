@@ -64,6 +64,27 @@ already run out) or edits any field. Every change is logged with who made it.
 licence for all exams. Everyone then signs in with institute code `demo` and their old username and password.
 The old files are left in place for you to move somewhere safe. Options: `--slug`, `--name`, `--valid-until`, `--exams`.
 
+## Syllabus and topics
+
+- **The master syllabus** lives in `syllabus/physics.txt`, `chemistry.txt`, `mathematics.txt` and `biology.txt`:
+  chapter, topic, the exams that include the topic (M = JEE Main, A = JEE Advanced, C = MHT CET, N = NEET) and its
+  keywords. `syllabus/SOURCES.md` names the official documents they come from, with checksums, and lists what to
+  verify (mainly the MHT CET Std XII tags). At start-up the server compiles the files into `data/syllabus.db`.
+  Edit the files and restart to change the list; no institute can change it.
+- **An institute's topics follow its exams.** Each institute gets the subjects and topics of the exams on its
+  licence, grouped by chapter. When the owner adds an exam, its topics appear on the next request; when an exam is
+  removed, its topics are kept for the questions already in them but can no longer be chosen.
+- **Custom topics.** The admin can add the institute's own topics (with an optional chapter) and remove them while
+  they are empty. Syllabus topics cannot be renamed or removed.
+- **Unsorted.** Every subject has an Unsorted list for questions whose topic is not clear. They never go into a
+  paper. The Questions tab shows how many are waiting, offers up to three likely topics for each one, and has
+  "Sort automatically".
+- **How a topic is chosen** for a CSV row with no topic (or an unknown one), and for PDF or photo questions where
+  Gemini's suggestion is not on the list: keyword matching first. If it is not confident (below 0.8), Gemini gets
+  the question text (never pictures) and the fixed topic list, and its answer is accepted only if it is an id from
+  that list and it is confident. Otherwise the question goes to Unsorted. The bank shows "Topic: matched" or
+  "Topic: Gemini" on questions placed this way.
+
 ## How it is organised
 
 - **Workspace** = one subject for one batch, owned by one teacher (the admin assigns it).
@@ -90,7 +111,8 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
 
 - **PDF.** Typed or scanned, up to 40 MB and 400 pages. The server cuts it into groups of 3 pages and sends
   each group to Gemini, which copies out every complete question with its formulas as LaTeX, and suggests a
-  topic (from this subject's topic list), a type and a difficulty. Gemini reads the page itself, so a typed
+  topic (from this subject's topic list), a type and a difficulty. A question whose topic is not on the list is
+  matched as described under "Syllabus and topics". Gemini reads the page itself, so a typed
   PDF and a scan are handled the same way.
 - **Photo.** On a phone the first button opens the camera. Pictures are shrunk to 1800 px in the browser
   before upload. One photo per page works best: flat, well lit, edges in view.
@@ -186,7 +208,9 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     tenancy.py      where each institute's files live; which institute the running request belongs to
     exporter.py     JSON/CSV/figure exports (backups and the teacher's download)
     engine.py       generation, no-repeat cycles, replace and finalize rules
-    ai.py           Gemini calls: difficulty tagging and reading PDF pages and photos
+    ai.py           Gemini calls: difficulty tagging, topic picking (text only), reading PDF pages and photos
+    syllabus.py     the master syllabus: parsing, data/syllabus.db, syncing institutes, topic matching
+    syllabus/       the master syllabus files and SOURCES.md
     imports.py      uploads: PDF splitting, staging, review and save
     figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats

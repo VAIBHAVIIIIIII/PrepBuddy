@@ -274,3 +274,53 @@ def extract_questions(subject, topics, mime, data):
     inline = {"mimeType": mime, "data": base64.b64encode(data).decode("ascii")}
     text = _call(prompt, system=SYSTEM_EXTRACT, inline=inline, timeout=EXTRACT_TIMEOUT, max_tokens=EXTRACT_MAX_TOKENS)
     return parse_extracted(text)
+
+
+# ----------------------------------------------------------------------------------------------
+# Topic tagging: pick one id from a fixed list. Text only, never pictures.
+# ----------------------------------------------------------------------------------------------
+
+TOPIC_SYSTEM = """You sort Indian entrance-exam questions (JEE, NEET, MHT CET) into syllabus topics.
+You are given a fixed list of topics with ids. For every question pick the one topic it mainly tests, using only
+an id from the list, and say how sure you are (a number from 0 to 1). If none fits, answer the id "none".
+Never invent a topic. Reply with JSON only."""
+
+TOPIC_PROMPT = """Subject: {subject}
+Topics (id: chapter / topic):
+{topics}
+
+Reply with JSON only, in this shape:
+{{"topics":[{{"n":1,"id":"<topic id>","confidence":0.8}}]}}
+
+Questions:"""
+TOPIC_CHUNK = 20
+
+
+def pick_topics(subject, topics, texts):
+    """topics: [{id, chapter, name}]; texts: question texts. Returns [(id or None, confidence)] in order.
+    Ids that are not in the list come back as (None, 0)."""
+    allowed = {str(t["id"]) for t in topics}
+    listing = "\n".join(f"{t['id']}: {t['chapter']} / {t['name']}" for t in topics)
+    out = []
+    for start in range(0, len(texts), TOPIC_CHUNK):
+        part = texts[start:start + TOPIC_CHUNK]
+        prompt = TOPIC_PROMPT.format(subject=subject, topics=listing) + "\n\n" + "\n\n".join(
+            f"{n}. {str(t).strip()[:1500]}" for n, t in enumerate(part, start=1))
+        text = _call(prompt, system=TOPIC_SYSTEM)
+        try:
+            data = json.loads(_json_blob(text))
+        except ValueError:
+            data = {}
+        got = [(None, 0.0)] * len(part)
+        for row in (data.get("topics") or []) if isinstance(data, dict) else []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                n, conf = int(row.get("n")), float(row.get("confidence") or 0)
+            except (TypeError, ValueError):
+                continue
+            tid = str(row.get("id") or "")
+            if 1 <= n <= len(part) and tid in allowed:
+                got[n - 1] = (tid, max(0.0, min(conf, 1.0)))
+        out.extend(got)
+    return out

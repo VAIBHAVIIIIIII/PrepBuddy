@@ -1,0 +1,76 @@
+# subject: mathematics | Mathematics
+# Format: "== Chapter | class" then "Topic | exams | official keywords; ... + extra matching words; ..."
+# Exams: M = JEE Main 2027, A = JEE Advanced 2026, C = MHT CET 2026, N = NEET UG 2026 (no mathematics). See SOURCES.md.
+
+== Sets, Relations and Functions | 11
+Sets | MA | sets and their representation; union, intersection and complement of sets; algebraic properties; power set; different kinds of sets; difference and symmetric difference of sets; de-morgan's laws; cartesian product of finite sets + venn diagram; subset; n(a union b)
+Relations | MA | relations; type of relations; equivalence relations; ordered pair; domain and codomain of relations + reflexive; symmetric; transitive; equivalence relation
+Functions | MAC | functions; one-one, into and onto functions; composition of functions; functions as mappings; domain, codomain, range; invertible functions; even and odd functions; special functions; greatest integer; absolute value + domain of; range of; bijective; f(f(x)); fog; gof; inverse function
+
+== Complex Numbers | 11
+Complex numbers | MAC | complex numbers as ordered pairs of reals; a + ib; argand diagram; algebra of complex numbers; modulus and argument; conjugation; polar representation; principal argument; triangle inequality; cube roots of unity; geometric interpretations + iota; modulus; arg(z); mod z; omega; de moivre
+
+== Quadratic Equations | 11
+Quadratic equations | MA | quadratic equations in real and complex number systems; relations between roots and coefficients; nature of roots; formation of quadratic equations with given roots; symmetric functions of roots; fundamental theorem of algebra + roots of; discriminant; alpha and beta; sum of roots
+
+== Logarithms | 11
+Logarithms | A | logarithms and their properties + log; logarithm
+
+== Matrices and Determinants | 12
+Matrices | MAC | matrices; algebra of matrices; type of matrices; transpose; elementary row and column transformations; diagonal, symmetric and skew-symmetric matrices + matrix; identity matrix; trace; a^2
+Determinants and linear equations | MAC | determinants of order two and three; evaluation of determinants; area of triangles using determinants; adjoint and inverse of a square matrix; test of consistency; solution of simultaneous linear equations in two or three variables + determinant; adj; inverse of; cramer; system of equations; infinitely many solutions
+
+== Permutations and Combinations | 11
+Permutations and combinations | MAC | fundamental principle of counting; permutations and combinations; p(n, r); c(n, r) + number of ways; arrangements; selected; committee; letters of the word; digits
+
+== Binomial Theorem | 11
+Binomial theorem | MA | binomial theorem for a positive integral index; general term; middle term; properties of binomial coefficients + expansion; coefficient of; term independent of x
+
+== Sequences and Series | 11
+Sequences and series | MA | arithmetic and geometric progressions; insertion of arithmetic, geometric means; relation between a.m and g.m; sums of finite arithmetic and geometric progressions; infinite geometric series; sum of the first n natural numbers; sums of squares and cubes + a.p.; g.p.; common difference; common ratio; nth term; sum of n terms
+
+== Limits, Continuity and Differentiability | 12
+Limits | MAC | limits; limit of a function at a real number; l'hospital rule + lim; limit of; tends to
+Continuity and differentiability | MAC | real-valued functions; algebra of functions; graphs of simple functions; continuity; differentiability; continuity of composite functions; intermediate value property + continuous at; differentiable at; discontinuous
+Differentiation | MAC | differentiation of the sum, difference, product and quotient; derivatives of trigonometric, inverse trigonometric, logarithmic, exponential, composite and implicit functions; derivatives of order up to two; chain rule + dy/dx; derivative of; second derivative; d2y/dx2
+Applications of derivatives | MAC | rate of change of quantities; monotonic; increasing and decreasing functions; maxima and minima; tangents and normals; rolle's theorem; lagrange's mean value theorem + maximum value; minimum value; tangent to the curve; normal to the curve; increasing in the interval
+
+== Integral Calculus | 12
+Indefinite integrals | MAC | integral as an anti-derivative; fundamental integrals; integration by substitution; integration by parts; partial fractions; integration using trigonometric identities; indefinite integrals of standard functions + integral of; dx; antiderivative
+Definite integrals | MAC | fundamental theorem of calculus; properties of definite integrals; evaluation of definite integrals; definite integral as the limit of sums + definite integral; from 0 to; limits of integration
+Area under curves | MAC | areas of the regions bounded by simple curves; application of definite integrals to the determination of areas + area bounded by; area enclosed
+
+== Differential Equations | 12
+Differential equations | MAC | ordinary differential equations; order and degree; separation of variables; homogeneous differential equation; linear differential equation; formation of ordinary differential equations + differential equation; integrating factor; general solution; dy/dx +
+
+== Coordinate Geometry | 11
+Straight lines | MAC | cartesian system of rectangular coordinates; distance formula; section formula; locus; slope of a line; parallel and perpendicular lines; intercepts; forms of equations of a line; intersection of lines; angle between two lines; concurrence of three lines; distance of a point from a line; centroid, orthocentre and circumcentre; incentre; bisector of the angle; shift of origin + straight line; slope; y-intercept; perpendicular distance
+Pair of straight lines | C | pair of straight lines + homogeneous equation of second degree; combined equation
+Circles | MAC | equation of a circle; general form; radius and centre; endpoints of a diameter; intersection of a line and a circle; tangent; normal; chord; parametric equations of a circle; circle through the points of intersection + circle; radius; centre; tangent to the circle
+Conic sections | MAC | conic sections; parabola; ellipse; hyperbola; standard forms; foci; directrices; eccentricity; parametric equations; tangent and normal + focus; latus rectum; directrix; eccentricity; vertex
+
+== Three Dimensional Geometry | 12
+Lines in space | MAC | coordinates of a point in space; distance between two points; section formula; direction ratios and direction cosines; angle between two intersecting lines; equation of a line; skew lines; shortest distance between them + direction cosines; line passing through; shortest distance
+Planes | AC | equation of a plane; distance of a point from a plane; angle between two planes; angle between a line and the plane; coplanar lines + plane; normal to the plane
+
+== Vector Algebra | 12
+Vectors | MAC | vectors and scalars; addition of vectors; components of a vector; scalar and vector products; dot and cross products; scalar multiplication + vector; unit vector; a.b; a x b; projection
+Triple products | AC | scalar and vector triple products; geometrical interpretations + scalar triple product; box product; coplanar vectors
+
+== Statistics | 11
+Statistics | MA | measures of dispersion; mean, median, mode of grouped and ungrouped data; standard deviation; variance; mean deviation; measure of central tendency; frequency distribution + variance of; standard deviation of; observations
+
+== Probability | 11
+Probability | MAC | probability of an event; addition and multiplication theorems of probability; random experiment; sample space; types of events; conditional probability; independence of events; total probability; bayes' theorem + probability that; at random; dice; coins; drawn
+Random variables and distributions | MAC | probability distribution of a random variable; random variable; mean and variance of the random variable + binomial distribution; expected value; mean of x
+
+== Trigonometry | 11
+Trigonometric functions and identities | MAC | trigonometrical identities; trigonometric functions; periodicity and graphs; addition and subtraction formulae; multiple and sub-multiple angles + sin; cos; tan; period of
+Trigonometric equations | AC | general solution of trigonometric equations + general solution; solutions of the equation
+Inverse trigonometric functions | MAC | inverse trigonometrical functions; properties; principal value + sin^-1; tan^-1; principal value
+
+== Mathematical Logic | 12
+Mathematical logic | C | mathematical logic + statement; truth table; negation; tautology; contrapositive; converse
+
+== Linear Programming | 12
+Linear programming | C | linear programming + objective function; constraints; feasible region; corner point; maximise; minimise

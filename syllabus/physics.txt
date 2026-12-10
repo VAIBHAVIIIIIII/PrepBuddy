@@ -1,0 +1,104 @@
+# subject: physics | Physics
+# Format: "== Chapter | class" then "Topic | exams | official keywords; ... + extra matching words; ..."
+# Exams: M = JEE Main 2027, A = JEE Advanced 2026, C = MHT CET 2026, N = NEET UG 2026. See SOURCES.md.
+
+== Units and Measurements | 11
+Units and dimensions | MAN | units of measurements; system of units; SI units; fundamental and derived units; dimensions of physical quantities; dimensional analysis + dimensional formula; dimensionally; unit of; dimension of
+Errors and significant figures | MACN | least count; significant figures; errors in measurements; error analysis + percentage error; relative error; absolute error; vernier; screw gauge
+
+== Kinematics | 11
+Scalars and vectors | CN | scalars and vectors; vector addition and subtraction; scalar and vector products; unit vector; resolution of a vector + dot product; cross product; resultant; component
+Motion in a straight line | MACN | frame of reference; motion in a straight line; speed and velocity; uniform and non-uniform motion; average speed; instantaneous velocity; uniformly accelerated motion; velocity-time graph; position-time graph; relative velocity + displacement; acceleration; free fall; retardation; equations of motion; dropped from; thrown vertically
+Motion in a plane | MACN | motion in a plane; projectile motion; projectiles; uniform circular motion; kinematics in two dimensions + projectile; angle of projection; horizontal range; maximum height; time of flight; trajectory; thrown at an angle; river; rain; swimmer
+
+== Laws of Motion | 11
+Newton's laws and momentum | MACN | force and inertia; newton's first law of motion; momentum; newton's second law of motion; impulse; newton's third law of motion; conservation of linear momentum; equilibrium of concurrent forces; inertial and uniformly accelerated frames of reference + tension; pulley; string; block; normal reaction; pseudo force; lift; atwood
+Friction | MACN | static and kinetic friction; laws of friction; rolling friction; static and dynamic friction + coefficient of friction; rough surface; rough incline; limiting friction
+Dynamics of circular motion | MACN | dynamics of uniform circular motion; centripetal force; vehicle on a level circular road; vehicle on a banked road + banking; banked; centripetal; conical pendulum; turn
+
+== Work, Energy and Power | 11
+Work, energy and power | MACN | work done by a constant force; work done by a variable force; kinetic energy; potential energy; work-energy theorem; power; potential energy of a spring; conservation of mechanical energy; conservative and non-conservative forces + work done; kinetic energy of; spring constant; compressed spring
+Motion in a vertical circle | MACN | motion in a vertical circle + vertical circle; lowest point; highest point; loop
+Collisions | MACN | elastic and inelastic collisions in one and two dimensions; elastic and inelastic collisions; impulse + coefficient of restitution; collides; collision; perfectly inelastic; sticks together
+
+== Rotational Motion | 11
+Centre of mass | MACN | centre of mass of a two-particle system; centre of mass of a rigid body; systems of particles; centre of mass and its motion + centre of mass of; com
+Torque and angular momentum | MACN | moment of a force; torque; angular momentum; conservation of angular momentum + angular velocity; angular acceleration
+Moment of inertia | MACN | moment of inertia; radius of gyration; values of moments of inertia for simple geometrical objects; parallel and perpendicular axes theorems + moment of inertia of; about an axis; disc; ring
+Rigid body dynamics and rolling | MACN | equilibrium of rigid bodies; rigid body rotation; equations of rotational motion; comparison of linear and rotational motions; dynamics of rigid bodies with fixed axis of rotation; rolling without slipping of rings, cylinders and spheres; collision of point masses with rigid bodies + rolling; rolls; pure rolling; rotational kinetic energy
+
+== Gravitation | 11
+Gravitation | MACN | universal law of gravitation; law of gravitation; acceleration due to gravity and its variation with altitude and depth; gravitational field + gravitational force; gravitational constant
+Planets and satellites | MACN | kepler's law of planetary motion; gravitational potential energy; gravitational potential; escape velocity; motion of a satellite; orbital velocity; time period and energy of satellite; geostationary orbits; motion of planets and satellites in circular orbits + satellite; orbit; planet; earth's surface
+
+== Properties of Solids and Liquids | 11
+Elasticity | MAN | elastic behaviour; stress-strain relationship; hooke's law; young's modulus; bulk modulus; modulus of rigidity + stress; strain; elongation; wire stretched; poisson
+Fluid statics | MACN | pressure due to a fluid column; pascal's law and its applications; effect of gravity on fluid pressure; pressure in a fluid; buoyancy + hydraulic; buoyant; floats; submerged; density of liquid; archimedes
+Fluid flow and viscosity | MACN | viscosity; stoke's law; terminal velocity; streamline and turbulent flow; critical velocity; bernoulli's principle and its applications; equation of continuity + viscous; reynolds; flow rate; velocity of efflux; venturi
+Surface tension | MACN | surface energy and surface tension; angle of contact; excess of pressure across a curved surface; drops; bubbles; capillary rise + surface tension; soap bubble; capillary tube
+Heat and calorimetry | MACN | heat; temperature; thermal expansion; specific heat capacity; calorimetry; change of state; latent heat; thermal expansion of solids, liquids and gases + calorimeter; melting; coefficient of linear expansion; ice
+Heat transfer | MACN | heat transfer; conduction; convection; radiation; heat conduction in one dimension; newton's law of cooling + thermal conductivity; cooling; rod; conducts
+
+== Thermodynamics | 11
+Laws of thermodynamics | MACN | thermal equilibrium; concept of temperature; zeroth law of thermodynamics; heat, work and internal energy; first law of thermodynamics; isothermal and adiabatic processes; equivalence of heat and work + internal energy; isobaric; isochoric; cyclic process; pv diagram
+Second law and heat engines | MACN | second law of thermodynamics; reversible and irreversible processes; carnot engine and its efficiency + efficiency; heat engine; refrigerator; coefficient of performance; entropy
+
+== Kinetic Theory of Gases | 11
+Kinetic theory of gases | MACN | equation of state of a perfect gas; work done on compressing a gas; kinetic theory of gases; concept of pressure; kinetic interpretation of temperature; rms speed of gas molecules; mean free path; avogadro's number; ideal gas laws + ideal gas; rms speed; most probable speed; mean speed
+Specific heats and degrees of freedom | MACN | degrees of freedom; law of equipartition of energy; specific heat capacities of gases; specific heats cv and cp for monoatomic and diatomic gases + cp; cv; gamma; monoatomic; diatomic
+Black body radiation | AC | blackbody radiation; absorptive and emissive powers; kirchhoff's law; wien's displacement law; stefan's law + black body; emissivity; stefan
+
+== Oscillations and Waves | 11
+Simple harmonic motion | MACN | oscillations and periodic motion; time period; frequency; displacement as a function of time; periodic functions; simple harmonic motion; phase; oscillations of a spring; restoring force; force constant; energy in s.h.m.; simple pendulum; linear and angular simple harmonic motions + shm; amplitude; oscillates; spring-mass; pendulum
+Damped and forced oscillations | AC | forced and damped oscillation; resonance + damping; damped; driving frequency
+Wave motion | MACN | wave motion; longitudinal and transverse waves; speed of the travelling wave; displacement relation for a progressive wave; principle of superposition of waves; reflection of waves; progressive and stationary waves; speed of sound in gases + wavelength; wave equation; wave number
+Standing waves and beats | MACN | standing waves in strings and organ pipes; fundamental mode and harmonics; beats; vibration of strings and air columns; resonance + open pipe; closed pipe; overtone; sonometer; resonance tube
+Doppler effect | AC | doppler effect + apparent frequency; source moving; observer moving
+
+== Electrostatics | 12
+Electric charge and Coulomb's law | MACN | electric charges; conservation of charge; coulomb's law; forces between two point charges; forces between multiple charges; superposition principle; continuous charge distribution + point charge; charges placed
+Electric field and dipole | MACN | electric field due to a point charge; electric field lines; electric dipole; electric field due to a dipole; torque on a dipole in a uniform electric field + electric field; dipole moment
+Gauss's law | MACN | electric flux; gauss's law; field due to infinitely long uniformly charged straight wire; uniformly charged infinite plane sheet; uniformly charged thin spherical shell + flux; gaussian surface
+Electric potential | MACN | electric potential; potential difference; equipotential surfaces; electrical potential energy of a system of two point charges; electric dipole in an electrostatic field + potential energy; work done in moving a charge
+Capacitors and dielectrics | MACN | conductors and insulators; dielectrics; electric polarization; capacitors and capacitance; combination of capacitors in series and parallel; capacitance of a parallel plate capacitor; energy stored in a capacitor + capacitor; dielectric constant; charged capacitor
+
+== Current Electricity | 12
+Ohm's law and resistance | MACN | electric current; drift velocity; mobility; ohm's law; electrical resistance; i-v characteristics of ohmic and non-ohmic conductors; electrical energy and power; electrical resistivity and conductivity; series and parallel combinations of resistors; temperature dependence of resistance; heating effect of current + resistor; resistivity; current density; joule heating
+Cells, Kirchhoff's laws and bridges | MACN | internal resistance; potential difference and emf of a cell; combination of cells in series and parallel; kirchhoff's laws and their applications; wheatstone bridge; metre bridge + emf; potentiometer; galvanometer reading; circuit; battery
+RC, LR and LC circuits | A | rc, lr, lc and lcr circuits with d.c. sources + time constant; charging of capacitor; discharging
+
+== Magnetic Effects of Current and Magnetism | 12
+Biot-Savart and Ampere's law | MACN | biot - savart law; current carrying circular loop; ampere's law; infinitely long current carrying straight wire; solenoid; magnetic field near a current-carrying straight wire + magnetic field at the centre; circular coil; toroid
+Force on charges and currents | MACN | force on a moving charge in uniform magnetic and electric fields; force on a current-carrying conductor in a uniform magnetic field; force between two parallel currents carrying conductors; definition of ampere + lorentz force; cyclotron; radius of circular path; magnetic force
+Current loop and galvanometer | MACN | torque experienced by a current loop in a uniform magnetic field; moving coil galvanometer; sensitivity; conversion to ammeter and voltmeter; magnetic moment of a current loop + shunt; galvanometer
+Magnetism and magnetic materials | MCN | current loop as a magnetic dipole; magnetic dipole moment; bar magnet as an equivalent solenoid; magnetic field lines; magnetic field due to a magnetic dipole; torque on a magnetic dipole in a uniform magnetic field; para-, dia- and ferromagnetic substances; effect of temperature on magnetic properties + paramagnetic; diamagnetic; ferromagnetic; susceptibility; curie; bar magnet
+
+== Electromagnetic Induction and Alternating Currents | 12
+Electromagnetic induction | MACN | electromagnetic induction; faraday's law; induced emf and current; lenz's law; eddy currents; self and mutual inductance + induced emf; motional emf; flux linkage; inductance
+Alternating current | MACN | alternating currents; peak and rms value of alternating current/voltage; reactance and impedance; lcr series circuit; resonance; power in ac circuits; wattless current; ac generator; transformer; lcr circuits with a.c. sources + power factor; ac source; inductive reactance; capacitive reactance
+
+== Electromagnetic Waves | 12
+Electromagnetic waves | MAN | displacement current; electromagnetic waves and their characteristics; transverse nature of electromagnetic waves; electromagnetic spectrum; applications of electromagnetic waves + radio waves; microwaves; infrared; ultraviolet; x-rays; gamma rays
+
+== Optics | 12
+Reflection and mirrors | MACN | reflection of light; spherical mirrors; mirror formula; rectilinear propagation of light; reflection at plane and spherical surfaces + concave mirror; convex mirror; focal length; image formed
+Refraction and lenses | MACN | refraction of light at plane and spherical surfaces; thin lens formula; lens maker formula; total internal reflection; magnification; power of a lens; combination of thin lenses in contact; combinations of mirrors and thin lenses + refractive index; critical angle; apparent depth; convex lens; concave lens
+Prism and optical instruments | MACN | refraction of light through a prism; deviation and dispersion of light by a prism; microscope; astronomical telescope; magnifying powers + angle of minimum deviation; prism; telescope
+Wave optics and interference | MACN | wavefront; huygens principle; laws of reflection and refraction using huygens principle; interference; young's double-slit experiment; fringe width; coherent sources; sustained interference of light + ydse; fringe; path difference
+Diffraction and polarisation | MACN | diffraction due to a single slit; width of central maximum; polarization; plane-polarized light; brewster's law; polaroid + single slit; polarised; malus
+
+== Dual Nature of Matter and Radiation | 12
+Photoelectric effect | MACN | dual nature of radiation; photoelectric effect; hertz and lenard's observations; einstein's photoelectric equation; particle nature of light + work function; stopping potential; threshold frequency; photon
+Matter waves | MACN | matter waves; wave nature of particle; de-broglie relation; de broglie wavelength of matter waves + de broglie wavelength
+
+== Atoms and Nuclei | 12
+Atomic models and spectra | MACN | alpha-particle scattering experiment; rutherford's model of atom; bohr model; energy levels; hydrogen spectrum; bohr's theory of hydrogen-like atoms + ionisation energy; balmer; lyman; transition; orbit radius
+X-rays | A | characteristic and continuous x-rays; moseley's law + cut-off wavelength
+Nuclei and radioactivity | MACN | composition and size of nucleus; atomic masses; mass-energy relation; mass defect; binding energy per nucleon; nuclear fission and fusion; alpha, beta and gamma radiations; law of radioactive decay; decay constant; half-life and mean life + radioactive; nucleus; isotope; activity; q value
+
+== Electronic Devices | 12
+Semiconductors and diodes | MCN | semiconductors; semiconductor diode; i-v characteristics in forward and reverse bias; diode as a rectifier; led; photodiode; solar cell; zener diode; zener diode as a voltage regulator + p-n junction; rectifier; intrinsic; extrinsic; doping; depletion
+Logic gates | MCN | logic gates; or; and; not; nand and nor + truth table; boolean
+
+== Experimental Skills | 12
+Experimental skills | MAN | vernier calipers; screw gauge; simple pendulum; metre scale; young's modulus of elasticity of the material of a metallic wire; surface tension of water by capillary rise; coefficient of viscosity; speed of sound in air using a resonance tube; specific heat capacity by method of mixtures; resistivity using a metre bridge; resistance using ohm's law; figure of merit of a galvanometer; focal length; angle of deviation vs angle of incidence; refractive index of a glass slab using a travelling microscope; characteristic curves of a p-n junction diode; zener diode reverse breakdown voltage; post office box; u-v method + experiment; least count of

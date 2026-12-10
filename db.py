@@ -28,16 +28,28 @@ CREATE TABLE IF NOT EXISTS batches (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE
 );
+-- master_key: the master syllabus subject (physics, chemistry, mathematics, biology), or NULL for a custom one
 CREATE TABLE IF NOT EXISTS subjects (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    master_key TEXT
 );
+-- kind: master = copied from the master syllabus (read-only here), custom = added by the institute,
+--       unsorted = holds questions whose topic is not decided yet (never used in a paper).
+-- active = 0: a master topic outside the institute's exams (kept for old questions, cannot be picked).
 CREATE TABLE IF NOT EXISTS topics (
     id INTEGER PRIMARY KEY,
     subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
     name TEXT NOT NULL COLLATE NOCASE,
+    kind TEXT NOT NULL DEFAULT 'custom',
+    master_key TEXT,
+    chapter TEXT NOT NULL DEFAULT '',
+    exams TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    pos INTEGER NOT NULL DEFAULT 0,
     UNIQUE (subject_id, name)
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- One workspace = one subject for one batch, owned by one teacher.
 CREATE TABLE IF NOT EXISTS workspaces (
     id INTEGER PRIMARY KEY,
@@ -71,6 +83,9 @@ CREATE TABLE IF NOT EXISTS questions (
     difficulty INTEGER NOT NULL CHECK (difficulty BETWEEN 1 AND 3),
     -- 1 = the stored difficulty was tagged by Gemini, 0 = chosen by the teacher
     difficulty_auto INTEGER NOT NULL DEFAULT 0,
+    -- how the topic was chosen: 0 = by the teacher, 1 = keywords, 2 = Gemini; topic_confidence for 1 and 2
+    topic_auto INTEGER NOT NULL DEFAULT 0,
+    topic_confidence REAL,
     -- where the question came from: 'new' = written by the teacher, 'pyq' = a past-year paper
     source TEXT NOT NULL DEFAULT 'new',
     source_ref TEXT NOT NULL DEFAULT '',
@@ -278,7 +293,21 @@ def migrate(conn):
         conn.execute("ALTER TABLE questions ADD COLUMN passage_id INTEGER REFERENCES passages(id)")
     if "passage_pos" not in columns:
         conn.execute("ALTER TABLE questions ADD COLUMN passage_pos INTEGER NOT NULL DEFAULT 0")
+    if "topic_auto" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN topic_auto INTEGER NOT NULL DEFAULT 0")
+    if "topic_confidence" not in columns:
+        conn.execute("ALTER TABLE questions ADD COLUMN topic_confidence REAL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_q_passage ON questions (passage_id)")
+    subject_cols = {row["name"] for row in conn.execute("PRAGMA table_info(subjects)")}
+    if "master_key" not in subject_cols:
+        conn.execute("ALTER TABLE subjects ADD COLUMN master_key TEXT")
+    topic_cols = {row["name"] for row in conn.execute("PRAGMA table_info(topics)")}
+    for col, ddl in (("kind", "TEXT NOT NULL DEFAULT 'custom'"), ("master_key", "TEXT"), ("chapter", "TEXT NOT NULL DEFAULT ''"),
+                     ("exams", "TEXT NOT NULL DEFAULT ''"), ("active", "INTEGER NOT NULL DEFAULT 1"), ("pos", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in topic_cols:
+            conn.execute(f"ALTER TABLE topics ADD COLUMN {col} {ddl}")
+    conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_topic_master ON topics (subject_id, master_key) WHERE master_key IS NOT NULL")
 
 
 def init_db(conn, admin_username="admin", admin_password=None, admin_name="Administrator", create_admin=True):

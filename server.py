@@ -23,6 +23,7 @@ import db
 import engine
 import figures
 import imports
+import syllabus
 import tenancy
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -93,6 +94,7 @@ def question_json(r):
             "left": engine.matrix_parts(r["extra"])[0], "right": engine.matrix_parts(r["extra"])[1],
             "passage_id": r["passage_id"], "passage_pos": r["passage_pos"], "passage_text": r["passage_text"],
             "passage_figure_id": r["passage_figure_id"],
+            "topic_kind": r["topic_kind"], "topic_auto": r["topic_auto"], "topic_confidence": r["topic_confidence"],
             "options": [r["opt_a"], r["opt_b"], r["opt_c"], r["opt_d"]], "answer": r["answer"],
             "solution": r["solution"], "status": r["status"], "aside_count": r["aside_count"],
             "times_used": r["times_used"]}
@@ -113,9 +115,19 @@ def workspace_json(conn, w, with_topics):
            "counts": workspace_counts(conn, w["id"]),
            "papers": conn.execute("SELECT COUNT(*) FROM papers WHERE workspace_id = ?", (w["id"],)).fetchone()[0]}
     if with_topics:
-        out["topics"] = [dict(t) for t in conn.execute(
-            "SELECT id, name FROM topics WHERE subject_id = ? ORDER BY name", (w["subject_id"],))]
+        out["topics"] = topic_list(conn, w["subject_id"], w["id"])
     return out
+
+
+def topic_list(conn, subject_id, ws_id=None):
+    """The subject's topics in syllabus order: master topics of the institute's exams, custom topics, Unsorted, and
+    any topic outside the exams that still holds questions in this workspace (kept, but not offered)."""
+    rows = conn.execute(
+        "SELECT t.id, t.name, t.kind, t.chapter, t.exams, t.active, "
+        "(SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id" + (" AND q.workspace_id = ?" if ws_id else "") + ") AS questions "
+        "FROM topics t WHERE t.subject_id = ? ORDER BY CASE t.kind WHEN 'master' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, t.pos, t.name",
+        ((ws_id, subject_id) if ws_id else (subject_id,))).fetchall()
+    return [dict(r, exams=[e for e in r["exams"].split(",") if e]) for r in rows if r["active"] or r["questions"]]
 
 
 WS_SELECT = """SELECT w.*, s.name AS subject_name, b.name AS batch_name, u.name AS teacher_name
@@ -320,11 +332,8 @@ def api_templates(ctx):
 def admin_overview(ctx):
     c = ctx.conn
     subjects = []
-    for s in c.execute("SELECT id, name FROM subjects ORDER BY name"):
-        topics = [dict(t) for t in c.execute(
-            "SELECT t.id, t.name, (SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id) AS questions "
-            "FROM topics t WHERE t.subject_id = ? ORDER BY t.name", (s["id"],))]
-        subjects.append({"id": s["id"], "name": s["name"], "topics": topics})
+    for s in c.execute("SELECT id, name, master_key FROM subjects ORDER BY name"):
+        subjects.append({"id": s["id"], "name": s["name"], "master": bool(s["master_key"]), "topics": topic_list(c, s["id"])})
     return {
         "users": [dict(u) for u in c.execute("SELECT id, username, name, role FROM users ORDER BY role, name")],
         "batches": [dict(b) for b in c.execute("SELECT id, name FROM batches ORDER BY name")],
@@ -395,26 +404,54 @@ def admin_delete_batch(ctx, bid):
 
 @route("POST", r"/api/admin/subjects", role="admin")
 def admin_add_subject(ctx):
-    name = need(ctx.body, "name", "Subject name")
-    return {"id": _unique(lambda: ctx.conn.execute("INSERT INTO subjects (name) VALUES (?)", (name,)).lastrowid,
-                          "That subject already exists.")}
+    """Subjects come from the syllabus of the institute's exams; they are created automatically."""
+    raise ApiError(400, "Subjects come from your institute's exams (" + ", ".join(ctx.institute["licence"]["exams"]) +
+                   ") and are added automatically. Ask the platform owner to add an exam for another subject.")
 
 
 @route("POST", r"/api/admin/topics", role="admin")
 def admin_add_topics(ctx):
+    """Custom topics of the institute (one per line). The master syllabus topics cannot be added, renamed or removed."""
     sid = int(need(ctx.body, "subject_id", "Subject"))
-    names = [n.strip() for n in str(need(ctx.body, "name", "Topic name")).split("\n") if n.strip()]
-    added = 0
+    if not ctx.conn.execute("SELECT 1 FROM subjects WHERE id = ?", (sid,)).fetchone():
+        raise ApiError(404, "Subject not found.")
+    chapter = str(ctx.body.get("chapter") or "").strip()[:80]
+    names = [n.strip()[:120] for n in str(need(ctx.body, "name", "Topic name")).split("\n") if n.strip()]
+    added, clashes = 0, []
     for n in names:
-        added += ctx.conn.execute("INSERT OR IGNORE INTO topics (subject_id, name) VALUES (?, ?)", (sid, n)).rowcount
-    return {"added": added}
+        if ctx.conn.execute("SELECT 1 FROM topics WHERE subject_id = ? AND name = ?", (sid, n)).fetchone():
+            clashes.append(n)
+            continue
+        ctx.conn.execute("INSERT INTO topics (subject_id, name, kind, chapter, pos) VALUES (?, ?, 'custom', ?, 100000)", (sid, n, chapter))
+        added += 1
+    return {"added": added, "skipped": clashes}
+
+
+def _custom_topic(ctx, tid):
+    row = ctx.conn.execute("SELECT id, kind FROM topics WHERE id = ?", (int(tid),)).fetchone()
+    if not row:
+        raise ApiError(404, "Topic not found.")
+    if row["kind"] != "custom":
+        raise ApiError(403, "This topic is part of the master syllabus (or the Unsorted list) and cannot be changed.")
+    return row["id"]
+
+
+@route("PUT", r"/api/admin/topics/(\d+)", role="admin")
+def admin_rename_topic(ctx, tid):
+    tid = _custom_topic(ctx, tid)
+    name = need(ctx.body, "name", "Topic name")[:120]
+    _unique(lambda: ctx.conn.execute("UPDATE topics SET name = ?, chapter = ? WHERE id = ?",
+                                     (name, str(ctx.body.get("chapter") or "").strip()[:80], tid)), "A topic with that name exists.")
+    return {"ok": True}
 
 
 @route("DELETE", r"/api/admin/topics/(\d+)", role="admin")
 def admin_delete_topic(ctx, tid):
-    if ctx.conn.execute("SELECT 1 FROM questions WHERE topic_id = ?", (int(tid),)).fetchone():
+    tid = _custom_topic(ctx, tid)
+    if ctx.conn.execute("SELECT 1 FROM questions WHERE topic_id = ?", (tid,)).fetchone() or \
+            ctx.conn.execute("SELECT 1 FROM passages WHERE topic_id = ?", (tid,)).fetchone():
         raise ApiError(400, "Teachers have questions under this topic, so it cannot be removed.")
-    ctx.conn.execute("DELETE FROM topics WHERE id = ?", (int(tid),))
+    ctx.conn.execute("DELETE FROM topics WHERE id = ?", (tid,))
     return {"ok": True}
 
 
@@ -487,7 +524,7 @@ def ws_questions(ctx, ws):
     base = (" FROM questions q JOIN topics t ON t.id = q.topic_id LEFT JOIN passages p ON p.id = q.passage_id WHERE "
             + " AND ".join(where))
     total = ctx.conn.execute("SELECT COUNT(*)" + base, args).fetchone()[0]
-    rows = ctx.conn.execute("SELECT q.*, t.name AS topic, p.text AS passage_text, p.figure_id AS passage_figure_id" + base + " ORDER BY CASE WHEN q.passage_id IS NULL THEN q.id ELSE (SELECT MAX(m.id) FROM questions m WHERE m.passage_id = q.passage_id) END DESC,"
+    rows = ctx.conn.execute("SELECT q.*, t.name AS topic, t.kind AS topic_kind, p.text AS passage_text, p.figure_id AS passage_figure_id" + base + " ORDER BY CASE WHEN q.passage_id IS NULL THEN q.id ELSE (SELECT MAX(m.id) FROM questions m WHERE m.passage_id = q.passage_id) END DESC,"
                             " q.passage_pos ASC, q.id DESC LIMIT ? OFFSET ?",
                             args + [limit, offset]).fetchall()
     return {"total": total, "questions": [question_json(r) for r in rows]}
@@ -547,6 +584,34 @@ def ws_stats(ctx, ws):
         "SELECT COUNT(*) FROM questions WHERE workspace_id = ? AND difficulty_auto = 0", (ws,)).fetchone()[0]
     return {"topics": engine.bank_stats(ctx.conn, ws), "counts": workspace_counts(ctx.conn, ws),
             "untagged": untagged, "ai": {"enabled": ai.enabled(), "model": ai.model_name()}}
+
+
+@route("POST", r"/api/ws/(\d+)/questions/topic", role="teacher")
+def ws_set_topic(ctx, ws):
+    """Put questions into a topic (from the Unsorted list or anywhere). Paragraphs move whole."""
+    ws = own_workspace(ctx, ws)
+    ids = ctx.body.get("ids") or []
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 200:
+        raise ApiError(400, "Choose between 1 and 200 questions.")
+    return {"moved": engine.set_topic(ctx.conn, ws, ids, ctx.body.get("topic_id"))}
+
+
+@route("GET", r"/api/ws/(\d+)/topic-suggestions", role="teacher")
+def ws_topic_suggestions(ctx, ws):
+    ws = own_workspace(ctx, ws)
+    try:
+        ids = [int(x) for x in (ctx.query.get("ids", [""])[0]).split(",") if x][:100]
+    except ValueError:
+        raise ApiError(400, "ids must be numbers.")
+    return {"suggestions": {str(k): v for k, v in engine.topic_suggestions(ctx.conn, ws, ids).items()}}
+
+
+@route("POST", r"/api/ws/(\d+)/sort", role="teacher", usage="topic_sorts")
+def ws_auto_sort(ctx, ws):
+    """Match the Unsorted questions (or one custom topic's questions) again; only confident matches move."""
+    ws = own_workspace(ctx, ws)
+    tid = ctx.body.get("topic_id")
+    return engine.auto_sort(ctx.conn, ws, int(tid) if tid not in (None, "") else None, use_ai=bool(ctx.body.get("ai", True)))
 
 
 @route("GET", r"/api/ws/(\d+)/export", role="teacher")
@@ -1020,6 +1085,8 @@ class Handler(BaseHTTPRequestHandler):
         conn = tenancy.connect(slug) if slug else None
         active = tenancy.activate(slug)
         try:
+            if conn:  # the institute's topics follow its exams (a no-op unless the exams or the syllabus changed)
+                syllabus.ensure_synced(conn, slug, inst["licence"]["exams"])
             user = current_user(conn, token) if conn else None
             if rt.role is not None:
                 if not user:
@@ -1137,7 +1204,10 @@ def prepare_data():
     control.init(cc)
     password = control.ensure_owner(cc)
     slugs = [r["slug"] for r in cc.execute("SELECT slug FROM institutes")]
+    exams = {s: control.institute(cc, s)["licence"]["exams"] for s in slugs}
     cc.close()
+    if syllabus.build():
+        print("Built the master syllabus table from syllabus/*.txt")
     for slug in slugs:
         if not tenancy.exists(slug):
             print(f"Warning: institute {slug} has a licence but no database file.")
@@ -1146,6 +1216,7 @@ def prepare_data():
         active = tenancy.activate(slug)
         try:
             db.init_db(conn, create_admin=False)
+            syllabus.ensure_synced(conn, slug, exams[slug])
             imports.purge_old(conn)  # drop upload files older than 30 days
             figures.purge_orphans(conn)  # and figures nothing refers to any more
             conn.commit()
