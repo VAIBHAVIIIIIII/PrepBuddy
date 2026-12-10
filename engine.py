@@ -738,15 +738,19 @@ def _unit_pool(conn, ws_id, topic, key, lib_mask):
 # ----------------------------------------------------------------------------------------------
 
 def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None, priorities=None, levels=None,
-                   library_exams=None):
+                   library_exams=None, exam_section_id=None):
     """Build a draft paper.
 
     priorities     {topic_id: weight} - how much of the paper each chosen topic should get.
     levels         {section_index: {easy, medium, hard}} - exact difficulty counts per section.
                    Leave it out to use the format's difficulty mix.
     library_exams  the institute's exams, to draw PYQ library questions of those exams as well (None: bank only).
+    exam_section_id  the exam section the paper is for: the exam's paper format is used, and finalizing submits it.
     """
     ws = workspace_row(conn, ws_id)
+    if exam_section_id:
+        import exams  # late import: exams builds on this module
+        template_id = exams.section_for_paper(conn, ws_id, exam_section_id)
     tpl, spec = _load_spec(conn, template_id)
     topic_ids = [int(t) for t in topic_ids]
     if not topic_ids:
@@ -839,9 +843,10 @@ def generate_paper(conn, ws_id, template_id, topic_ids, counts, title, seed=None
         raise EngineError("No questions could be selected. Add questions to the bank or choose other topics.")
 
     cur = conn.execute(
-        "INSERT INTO papers (workspace_id, title, template_id, spec, topic_ids, seed, notes, use_library) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO papers (workspace_id, title, template_id, spec, topic_ids, seed, notes, use_library, exam_section_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
         (ws_id, title.strip() or "Untitled paper", tpl["id"], json.dumps(spec), json.dumps(topic_ids), seed,
-         json.dumps(notes), 1 if lib_mask else 0))
+         json.dumps(notes), 1 if lib_mask else 0, int(exam_section_id) if exam_section_id else None))
     paper_id = cur.lastrowid
     conn.executemany(
         "INSERT INTO paper_items (paper_id, section_idx, pos, question_id, lib_qid, source_kind, topic_id, part) "
@@ -981,6 +986,8 @@ def finalize_paper(conn, paper_id):
     paper = conn.execute("SELECT * FROM papers WHERE id = ?", (paper_id,)).fetchone()
     if not paper or paper["status"] != "draft":
         raise EngineError("Only a draft paper can be finalized.")
+    import exams  # late import: exams builds on this module
+    exams.check_submit(conn, paper)
     ws_id = paper["workspace_id"]
     ws = workspace_row(conn, ws_id)
     items = conn.execute("SELECT * FROM paper_items WHERE paper_id = ?", (paper_id,)).fetchall()
@@ -1031,6 +1038,7 @@ def finalize_paper(conn, paper_id):
         else:
             conn.execute("UPDATE library_usage SET aside_count=? WHERE workspace_id=? AND lib_qid=?", (count, ws_id, -ref))
     conn.execute("UPDATE papers SET status='final', finalized_at=? WHERE id=?", (time.time(), paper_id))
+    exams.submit(conn, paper)  # a paper made for an exam section is submitted to the admin by finalizing it
 
 
 def discard_paper(conn, paper_id):
@@ -1048,6 +1056,16 @@ def discard_paper(conn, paper_id):
 
 MISSING_LIBRARY_TEXT = "(This PYQ library question is not available right now.)"
 HIDDEN_LIBRARY_TEXT = "(PYQ library question: hidden while the institute's licence is not active.)"
+
+
+def _paper_exam(conn, section_id):
+    """The exam a paper is made for: {section_id, exam_id, name, exam_date, submitted} or None."""
+    if not section_id:
+        return None
+    r = conn.execute("SELECT s.id, s.exam_id, s.paper_id, e.name, e.exam_date FROM exam_sections s JOIN exams e ON e.id = s.exam_id "
+                     "WHERE s.id = ?", (section_id,)).fetchone()
+    return {"section_id": r["id"], "exam_id": r["exam_id"], "name": r["name"], "exam_date": r["exam_date"],
+            "submitted_paper": r["paper_id"]} if r else None
 
 
 def paper_detail(conn, paper_id, library_visible=True):
@@ -1118,6 +1136,7 @@ def paper_detail(conn, paper_id, library_visible=True):
             "title": paper["title"], "status": paper["status"], "seed": paper["seed"],
             "subject": paper["subject_name"], "batch": paper["batch_name"], "topics": topics,
             "sections": sections, "total_marks": total, "notes": json.loads(paper["notes"]),
+            "exam": _paper_exam(conn, paper["exam_section_id"]),
             "use_library": bool(paper["use_library"]), "library_items": sum(1 for it in items if it["source_kind"] == "library"),
             "library_hidden": not library_visible and any(it["source_kind"] == "library" for it in items),
             "replacements": n_replaced, "created_at": paper["created_at"], "finalized_at": paper["finalized_at"]}

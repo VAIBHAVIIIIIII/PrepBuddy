@@ -110,6 +110,32 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
   is not added again; the new exam is added to its list. `--summary` prints the counts, which the owner panel also
   shows.
 
+## Exams, reminders and the full paper
+
+- **The admin schedules an exam** (Admin, Exams): a name, a date, a batch, one paper format, and the subject
+  sections (the batch's workspaces, each with its teacher) in the order they appear in the paper.
+- **Teachers see "Your exams"** on their start page. "Make paper" opens Make a paper with the exam chosen and the
+  format fixed to the exam's. **Finalizing that paper submits it** to the admin; a section takes one paper. The
+  admin can return a section with a note, and the teacher makes a new one.
+- **Progress.** The admin sees which sections are in or pending (and whether drafts exist), and gets a note for each
+  submission.
+- **The full paper.** When every section is in, "Open the full paper" puts the finalized subject papers together:
+  subjects in order (the arrows reorder them), each with its heading and its sections, question numbers running
+  straight through, paragraphs and matrix questions whole, one answer key. It prints from the same print page. The
+  admin sees only finalized papers, never a bank.
+- **Reminders** (Asia/Kolkata, from 08:00): 7 days before the exam (or as soon as an exam is set inside that week)
+  every teacher with a missing section is reminded and each admin gets a summary; on the day before (or on the day
+  itself if the day before was missed) once more. Each reminder is written to `reminder_log` under a unique key
+  before it is sent, so it goes out once however often the job runs. The server runs the job every 15 minutes
+  (`PAPER_DESK_REMINDER_MINUTES`, 0 = off; then use `tools/send_reminders.py` from cron). Only institutes whose
+  licence is active get reminders.
+- **Channels:** the in-app list ("Notifications" at the top) always; web push to the person's subscribed browsers
+  and phones; e-mail (`SMTP_*` settings) when no push got through and the admin has set an address under People.
+  Web push uses VAPID keys from `.env` (`python3 tools/vapid_keys.py`) and the system package
+  `python3-cryptography`; without them push is off. The browser side of push (service worker, permission prompt)
+  arrives with the PWA in phase 7. The server only sends to the browsers' push services (Google, Mozilla, Apple,
+  Microsoft).
+
 ## How it is organised
 
 - **Workspace** = one subject for one batch, owned by one teacher (the admin assigns it).
@@ -239,6 +265,8 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
   up only in its own institute's file, and a cookie whose code disagrees with the subdomain is ignored.
 - The owner panel uses its own cookie and only `data/control.db`. It can create an institute and reset an institute
   admin's password, and nothing else inside an institute.
+- Secrets for reminders live only in the environment: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`,
+  `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS`; `PAPER_DESK_BASE_URL` makes e-mail links absolute.
 - There is no login rate limit beyond a short delay on wrong passwords (rate limiting comes in phase 8).
 - Back up the whole `data/` folder regularly (`control.db` and every institute's file). Nightly online backups come in phase 8.
 
@@ -253,13 +281,17 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     syllabus.py     the master syllabus: parsing, data/syllabus.db, syncing institutes, topic matching
     library.py      the shared PYQ library: read-only attach, pools and usage per workspace, loading
     syllabus/       the master syllabus files and SOURCES.md
+    exams.py        exam schedule, sections, submission, assembly, reminders
+    notify.py       in-app notifications, web push, e-mail fallback
+    webpush.py      VAPID and RFC 8291 encryption for web push
     imports.py      uploads: typed or scanned PDF, Word, photos; staging, answer keys, review and save
     parsers.py      reading typed PDFs, Word files and text without AI; answer keys matched by number
     figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
     static/         the screens (index.html, app.js, print.html, print.js, owner.html, owner.js, style.css)
-    tools/          backup_export.py, import_questions.py, migrate_to_institutes.py, library_load.py
+    tools/          backup_export.py, import_questions.py, migrate_to_institutes.py, library_load.py,
+                    send_reminders.py, vapid_keys.py
     docs/           PLAN.md (the build plan) and one note per phase
     tests/          python3 -m unittest discover tests
 

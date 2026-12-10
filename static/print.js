@@ -4,7 +4,10 @@
   const params = new URLSearchParams(location.search);
   let paper;
   try {
-    paper = await api('GET', '/api/papers/' + encodeURIComponent(params.get('paper') || ''));
+    // ?exam=<id>: the admin's assembled exam paper (all subjects in order); ?paper=<id>: one subject's paper
+    paper = params.get('exam')
+      ? await api('GET', '/api/admin/exams/' + encodeURIComponent(params.get('exam')) + '/paper')
+      : await api('GET', '/api/papers/' + encodeURIComponent(params.get('paper') || ''));
   } catch (e) {
     root.append(h('p', { style: 'padding:2rem;font-family:sans-serif' }, e.status === 401 ? 'Sign in to Paper Desk first, then open this page again.' : e.message));
     return;
@@ -39,13 +42,17 @@
     page.append(h('header', { class: 'paper-head' },
       h('h1', {}, paper.title),
       h('div', { class: 'meta' },
-        h('span', {}, paper.subject + ', ' + paper.batch),
+        h('span', {}, paper.subject + ', ' + paper.batch + (paper.exam_date ? ', ' + paper.exam_date : '')),
         h('span', {}, 'Maximum marks: ' + paper.total_marks),
         h('span', {}, 'Time: ____________'))));
     const keyRows = [];
-    let n = 0;
+    let n = 0, subject = null;
     for (const sec of paper.sections) {
       if (!sec.items.length) continue;
+      if (sec.subject && sec.subject !== subject) {  // an assembled exam: each subject opens with its own heading
+        subject = sec.subject;
+        page.append(h('h2', { class: 'subject-head' }, subject));
+      }
       const box = h('section', { class: 'sec' },
         h('h2', {}, sec.name + ' (' + SECTION_TYPE[sec.qtype] + ')'),
         h('div', { class: 'rule' }, (sec.instructions ? sec.instructions + ' ' : '') + marksLine(sec) + '.'));

@@ -88,11 +88,29 @@ function shell(...content) {
       h('a', { class: 'brand', href: '#/' }, 'Paper Desk'),
       state.institute && u ? h('span', { class: 'inst' }, state.institute.name) : null,
       u ? h('span', { class: 'who' }, u.name + (u.role === 'admin' ? ' (admin)' : '')) : null,
+      u ? h('button', { type: 'button', class: 'notes-btn', onclick: notesDialog, 'aria-label': `Notifications, ${u.unread || 0} unread` },
+        'Notifications', u.unread ? h('span', { class: 'count' }, u.unread > 99 ? '99+' : String(u.unread)) : null) : null,
       u ? h('button', { type: 'button', onclick: passwordDialog }, 'Change password') : null,
       u ? h('button', { type: 'button', onclick: logout }, 'Sign out') : null,
       themeButton())),
     h('main', {}, u ? licenceBanner() : null, content),
   ];
+}
+
+// The in-app notification list: reminders, new exams, submissions. Opening it marks everything read.
+async function notesDialog() {
+  const res = await attempt(() => api('GET', '/api/notifications'));
+  if (!res) return;
+  const when = (t) => new Date(t * 1000).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  const dlg = openDialog('Notifications', res.items.length ? h('ul', { class: 'notes' }, res.items.map((n) => h('li', { class: n.read_at ? '' : 'unread' },
+    h('div', { class: 'row spread' }, h('strong', {}, n.title), h('span', { class: 'small muted' }, when(n.created_at))),
+    n.body ? h('div', { class: 'small' }, n.body) : null,
+    n.link ? h('a', { class: 'small', href: n.link, onclick: () => dlg.close() }, 'Open') : null)))
+    : h('p', { class: 'muted' }, 'Nothing yet. Exam reminders and submissions appear here.'));
+  if (res.unread) {
+    const r = await attempt(() => api('POST', '/api/notifications/read', {}));
+    if (r) { state.user.unread = r.unread; document.querySelectorAll('.notes-btn .count').forEach((c) => c.remove()); }
+  }
 }
 
 // The server decides what is allowed; this only tells people why and when.
@@ -178,7 +196,8 @@ async function render() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   try {
     if (parts[0] === 'paper') return await viewPaper(Number(parts[1]));
-    if (state.user.role === 'admin') return await viewAdmin(parts[0] === 'admin' ? parts[1] || 'workspaces' : 'workspaces');
+    if (parts[0] === 'exam' && state.user.role === 'admin') return await viewPaper(null, Number(parts[1]));
+    if (state.user.role === 'admin') return await viewAdmin(parts[0] === 'admin' ? parts[1] || 'workspaces' : 'workspaces', parts[2]);
     if (parts[0] === 'ws') return await viewWorkspace(Number(parts[1]), parts[2] || 'bank', parts[3]);
     return viewHome();
   } catch (e) {
@@ -191,10 +210,29 @@ async function render() {
 window.addEventListener('hashchange', render);
 
 /* ---------- teacher home ---------- */
-function viewHome() {
+function examDay(e) {
+  return e.days_left > 1 ? `in ${e.days_left} days` : e.days_left === 1 ? 'tomorrow' : e.days_left === 0 ? 'today' : `${-e.days_left} days ago`;
+}
+
+function myExamsCard(sections) {
+  if (!sections.length) return null;
+  return h('div', { class: 'card stack', style: 'margin-top:1rem' }, h('h2', {}, 'Your exams'),
+    h('ul', { class: 'exam-list' }, sections.map((s) => h('li', {},
+      h('div', { class: 'grow' }, h('strong', {}, s.exam), h('span', { class: 'muted' }, ` ${s.subject}, ${s.batch}`),
+        h('div', { class: 'small muted' }, `${s.exam_date} (${examDay(s)}), format ${s.template}`)),
+      s.submitted ? chip('Submitted', 'final')
+        : h('span', { class: 'row' }, chip(s.days_left < 0 ? 'Missed' : 'Not submitted', s.days_left <= 1 ? 'warn' : 'set_aside'),
+          s.drafts ? chip(`${s.drafts} draft${s.drafts === 1 ? '' : 's'}`) : null,
+          h('a', { class: 'btn small primary', href: `#/ws/${s.workspace_id}/generate/${s.id}` }, 'Make paper'))))),
+    h('p', { class: 'hint' }, 'Make the paper for an exam from here, then finalize it: finalizing submits it to your admin.'));
+}
+
+async function viewHome() {
   const list = state.workspaces;
+  const mine = await api('GET', '/api/my/exams').catch(() => ({ sections: [] }));
   mount(shell(
-    h('h1', {}, 'Your workspaces'),
+    myExamsCard(mine.sections),
+    h('h1', { style: 'margin-top:1.2rem' }, 'Your workspaces'),
     h('p', { class: 'muted' }, 'A workspace is one subject for one batch. Its questions and papers belong to you alone.'),
     list.length ? h('div', { class: 'card', style: 'margin-top:1rem' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Workspace', 'Questions', 'Fresh', 'Used', 'Set aside', 'Papers', ''].map((t) => h('th', {}, t)))),
@@ -1092,8 +1130,9 @@ async function tabReview(ws, body, batchId) {
   count();
 }
 
-async function tabGenerate(ws, body) {
-  const stats = await api('GET', `/api/ws/${ws.id}/stats`);
+async function tabGenerate(ws, body, sectionParam) {
+  const [stats, mine] = await Promise.all([api('GET', `/api/ws/${ws.id}/stats`), api('GET', '/api/my/exams').catch(() => ({ sections: [] }))]);
+  const open = mine.sections.filter((s) => s.workspace_id === ws.id && !s.submitted && s.days_left >= 0);
   const lib = stats.library || { available: false, total: 0, topics: {} };
   const useLib = lib.available && lib.total > 0 && state.useLibrary !== false;
   // Counts per topic and type: the bank, plus the PYQ library when it is switched on.
@@ -1109,11 +1148,22 @@ async function tabGenerate(ws, body) {
     });
   }
   const libToggle = lib.available && lib.total > 0 ? h('label', { class: 'lib-toggle' },
-    h('input', { type: 'checkbox', checked: useLib, onchange: (e) => { state.useLibrary = e.target.checked; body.replaceChildren(); tabGenerate(ws, body); } }),
+    h('input', { type: 'checkbox', checked: useLib, onchange: (e) => { state.useLibrary = e.target.checked; body.replaceChildren(); tabGenerate(ws, body, examSelect.value); } }),
     h('span', {}, h('strong', {}, 'Also use the PYQ library'), h('span', { class: 'small muted' },
       ` ${lib.total} past-year question${lib.total === 1 ? '' : 's'} for your institute's exams. They are not copied into your bank; the paper only points at them, and they follow the same no-repeat rules.`))) : null;
   const tplSelect = h('select', {}, state.templates.map((t) => h('option', { value: t.id }, t.name)));
   const title = h('input', { type: 'text', value: `${ws.subject} ${ws.batch} test` });
+  // A paper for an exam uses the exam's format; finalizing it submits it to the admin.
+  const examSelect = h('select', {}, h('option', { value: '' }, 'Not for an exam'),
+    open.map((s) => h('option', { value: s.id }, `${s.exam} (${s.exam_date})`)));
+  const examNote = h('div', { class: 'hint' });
+  function applyExam() {
+    const sec = open.find((s) => String(s.id) === examSelect.value);
+    tplSelect.disabled = !!sec;
+    if (sec) { tplSelect.value = String(sec.template_id); title.value = `${sec.exam}: ${ws.subject}`; }
+    examNote.textContent = sec ? `Uses the exam's format (${sec.template}). Finalizing the paper submits it to your admin.` : '';
+  }
+  if (sectionParam && open.some((s) => String(s.id) === String(sectionParam))) examSelect.value = String(sectionParam);
   const seed = h('input', { type: 'number', placeholder: 'Leave empty for a random draw' });
   const rowsBox = h('div');
   const prioBox = h('div', { class: 'stack' });
@@ -1263,6 +1313,8 @@ async function tabGenerate(ws, body) {
   }
 
   tplSelect.addEventListener('change', () => { drawSections(); paintPriorities(); });
+  examSelect.addEventListener('change', () => { applyExam(); drawSections(); paintPriorities(); });
+  applyExam();
   drawSections();
   paintPriorities();
 
@@ -1282,12 +1334,14 @@ async function tabGenerate(ws, body) {
     topic_ids.forEach((tid) => { priorities[tid] = prios.get(tid) || 2; });
     try {
       const r = await api('POST', `/api/ws/${ws.id}/generate`, { template_id: Number(tplSelect.value), topic_ids,
-        counts: cnt, levels, priorities, title: title.value, seed: seed.value === '' ? null : Number(seed.value), library: useLib });
+        counts: cnt, levels, priorities, title: title.value, seed: seed.value === '' ? null : Number(seed.value), library: useLib,
+        exam_section_id: examSelect.value ? Number(examSelect.value) : null });
       location.hash = '#/paper/' + r.paper_id;
     } catch (e) { err.textContent = e.message; }
   } },
   h('h2', {}, 'Make a paper'),
   h('p', { class: 'muted' }, 'Three steps: the topics, how much each topic matters, then how many easy, medium and hard questions you want.'),
+  open.length ? h('div', {}, field('For exam', examSelect), examNote) : null,
   h('div', { class: 'grid2' }, field('Paper format', tplSelect, 'Formats are set up by your admin.'), field('Title', title)),
   h('section', { class: 'step' }, h('div', { class: 'step-head' },
     h('span', { class: 'step-no' }, '1'), h('h2', {}, 'Choose topics'),
@@ -1398,8 +1452,10 @@ async function tabPapers(ws, body) {
 }
 
 /* ---------- a paper ---------- */
-async function viewPaper(id) {
-  const p = await api('GET', '/api/papers/' + id);
+async function viewPaper(id, examId) {
+  // examId: the admin's assembled exam paper, made from the submitted (finalized) subject papers
+  const p = examId ? await api('GET', `/api/admin/exams/${examId}/paper`) : await api('GET', '/api/papers/' + id);
+  const printQuery = examId ? `exam=${examId}` : `paper=${id}`;
   const isTeacher = state.user.role === 'teacher';
   const draft = p.status === 'draft' && isTeacher;
   const answersBox = h('input', { type: 'checkbox', checked: state.showAnswers, onchange: (e) => { state.showAnswers = e.target.checked; paintAnswers(); } });
@@ -1430,8 +1486,10 @@ async function viewPaper(id) {
       viewPaper(id);
     } }, label));
   }
+  let subjectHead = null;
   p.sections.forEach((sec) => {
     if (!sec.items.length) return;
+    if (sec.subject && sec.subject !== subjectHead) { subjectHead = sec.subject; sheet.append(h('h2', { class: 'subject-head' }, sec.subject)); }
     sheet.append(h('div', { class: 'sec-head' }, h('h2', {}, sec.name + ' (' + SECTION_TYPE[sec.qtype] + ')'),
       h('div', { class: 'small muted' }, marksLine(sec))));
     let group = null, groupId = null;
@@ -1451,19 +1509,26 @@ async function viewPaper(id) {
     sheet.querySelectorAll('.ans').forEach((a) => { a.hidden = !state.showAnswers; });
     sheet.querySelectorAll('li[data-correct="1"]').forEach((li) => li.classList.toggle('correct', state.showAnswers));
   }
-  const back = isTeacher ? '#/ws/' + p.workspace_id + '/papers' : '#/admin/workspaces';
+  const back = examId ? '#/admin/exams/' + examId : isTeacher ? '#/ws/' + p.workspace_id + '/papers' : '#/admin/workspaces';
+  const exam = p.exam;
+  const examBanner = !exam ? null : h('div', { class: 'banner', style: 'margin:.8rem 0' }, p.status === 'draft'
+    ? `Made for the exam ${exam.name} (${exam.exam_date}). Finalizing this paper submits it to your admin.`
+    : exam.submitted_paper === p.id ? `Submitted for the exam ${exam.name} (${exam.exam_date}).`
+      : `Made for the exam ${exam.name}, which now has another paper.`);
   mount(shell(
-    h('div', { class: 'crumbs' }, h('a', { href: back }, isTeacher ? 'Papers' : 'Admin')),
+    h('div', { class: 'crumbs' }, h('a', { href: back }, examId ? 'Exam' : isTeacher ? 'Papers' : 'Admin')),
     h('div', { class: 'row spread' }, h('div', {}, h('h1', {}, p.title),
-      h('p', { class: 'muted' }, `${p.subject}, ${p.batch}. ${p.sections.reduce((s, x) => s + x.items.length, 0)} questions, ${p.total_marks} marks. Draw number ${p.seed}.`)),
+      h('p', { class: 'muted' }, `${p.subject}, ${p.batch}. ${p.sections.reduce((s, x) => s + x.items.length, 0)} questions, ${p.total_marks} marks.` +
+        (p.seed != null ? ` Draw number ${p.seed}.` : '') + (p.exam_date ? ` Exam on ${p.exam_date}.` : ''))),
     chip(p.status === 'final' ? 'Final' : 'Draft', p.status)),
     p.notes.length ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, p.notes.join(' ')) : null,
+    examBanner,
     p.library_hidden ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, 'PYQ library questions in this paper are hidden while the institute\'s licence is not active. They come back when it is renewed.') : null,
     draft ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, 'This is a draft. Replace any question you do not like, then finalize. Questions only count as used once you finalize.') : null,
     h('div', { class: 'row', style: 'margin:1rem 0' },
       draft ? h('button', { class: 'btn primary', type: 'button', onclick: () => finalizeDialog(p) }, 'Finalize paper') : null,
-      h('a', { class: 'btn', href: `/print?paper=${id}&key=0`, target: '_blank', rel: 'noopener' }, 'Print question paper'),
-      h('a', { class: 'btn', href: `/print?paper=${id}&key=1`, target: '_blank', rel: 'noopener' }, 'Print with answer key'),
+      h('a', { class: 'btn', href: `/print?${printQuery}&key=0`, target: '_blank', rel: 'noopener' }, 'Print question paper'),
+      h('a', { class: 'btn', href: `/print?${printQuery}&key=1`, target: '_blank', rel: 'noopener' }, 'Print with answer key'),
       draft ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
         if (!confirm('Discard this draft? Questions you replaced stay set aside.')) return;
         if (await attempt(() => api('DELETE', '/api/papers/' + id))) { toast('Draft discarded.'); location.hash = '#/ws/' + p.workspace_id + '/generate'; }
@@ -1477,6 +1542,7 @@ function finalizeDialog(p) {
   const count = p.sections.reduce((s, x) => s + x.items.length, 0);
   const dlg = openDialog('Finalize this paper?', h('div', { class: 'stack' },
     h('p', {}, `These ${count} questions will count as used for ${p.batch}, so they will not be picked again until the topic's other questions are used up. You cannot undo this.`),
+    p.exam ? h('p', {}, h('strong', {}, `This submits the paper to your admin for ${p.exam.name}.`)) : null,
     h('div', { class: 'row' },
       h('button', { class: 'btn primary', type: 'button', onclick: async () => {
         if (await attempt(() => api('POST', `/api/papers/${p.id}/finalize`))) { dlg.close(); toast('Paper finalized.'); await refreshWorkspaces(); viewPaper(p.id); }
@@ -1485,14 +1551,15 @@ function finalizeDialog(p) {
 }
 
 /* ---------- admin ---------- */
-async function viewAdmin(tab) {
+async function viewAdmin(tab, extra) {
   const data = await api('GET', '/api/admin/overview');
-  const tabs = [['workspaces', 'Workspaces'], ['people', 'People'], ['subjects', 'Subjects and topics'], ['formats', 'Paper formats']];
+  data.extra = extra;
+  const tabs = [['exams', 'Exams'], ['workspaces', 'Workspaces'], ['people', 'People'], ['subjects', 'Subjects and topics'], ['formats', 'Paper formats']];
   const body = h('div');
   mount(shell(h('h1', {}, 'Admin'),
     h('p', { class: 'muted' }, 'You set up who teaches what. Question banks stay private to each teacher.'),
     h('nav', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/admin/' + k, 'aria-current': k === tab ? 'page' : null }, l))), body));
-  ({ workspaces: adminWorkspaces, people: adminPeople, subjects: adminSubjects, formats: adminFormats }[tab] || adminWorkspaces)(data, body);
+  await ({ exams: adminExams, workspaces: adminWorkspaces, people: adminPeople, subjects: adminSubjects, formats: adminFormats }[tab] || adminWorkspaces)(data, body);
 }
 
 const reloadAdmin = () => render();
@@ -1530,12 +1597,115 @@ async function finalPapersDialog(w) {
     : h('p', { class: 'muted' }, 'No finalized papers yet.'));
 }
 
+/* ---------- admin: exams (schedule, progress, the assembled paper) ---------- */
+async function adminExams(d, body) {
+  if (d.extra) return adminExam(d, body, Number(d.extra));
+  const res = await api('GET', '/api/admin/exams');
+  const list = res.exams.length ? h('div', { class: 'stack' }, res.exams.map((e) => h('a', { class: 'card exam-card', href: '#/admin/exams/' + e.id },
+    h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, e.name), h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)}), format ${e.template}`)),
+      e.complete ? chip('All sections in', 'final') : chip(`${e.submitted} of ${e.total} in`, e.days_left <= 1 && e.days_left >= 0 ? 'warn' : 'set_aside')),
+    h('progress', { class: 'read', max: e.total || 1, value: e.submitted, 'aria-label': `${e.submitted} of ${e.total} sections submitted` }))))
+    : h('div', { class: 'card empty' }, 'No exams yet.');
+  body.append(h('div', { class: 'row spread', style: 'margin-bottom:1rem' },
+    h('p', { class: 'muted', style: 'margin:0' }, 'An exam collects one paper per subject from the teachers. Reminders go out 7 days and 1 day before to anyone who has not submitted.'),
+    h('button', { class: 'btn primary', type: 'button', onclick: () => examEditor(d, null) }, 'New exam')), list);
+}
+
+// Create an exam, or change its name, date and sections. Sections are the subject workspaces of one batch, in order.
+function examEditor(d, exam) {
+  const name = h('input', { type: 'text', required: true, value: exam ? exam.name : '', maxlength: 120, placeholder: 'For example Unit test 3' });
+  const day = h('input', { type: 'date', required: true, value: exam ? exam.exam_date : '' });
+  const batch = h('select', { required: true, disabled: !!exam, value: exam ? exam.batch_id : '' }, h('option', { value: '' }, 'Choose a batch'), options(d.batches, (b) => b.name));
+  const tpl = h('select', { required: true, disabled: !!exam, value: exam ? exam.template_id : '' }, h('option', { value: '' }, 'Choose a format'), options(state.templates, (t) => t.name));
+  const secBox = h('div', { class: 'stack', style: 'gap:.3rem' });
+  const err = h('div', { class: 'error', role: 'alert' });
+  let order = exam ? exam.sections.map((s) => s.workspace_id) : [];
+  const submitted = new Set(exam ? exam.sections.filter((s) => s.submitted).map((s) => s.workspace_id) : []);
+  function paintSections() {
+    const ws = d.workspaces.filter((w) => String(w.batch_id) === String(batch.value));
+    if (!exam) order = order.filter((id) => ws.some((w) => w.id === id));
+    const rows = [...order.map((id) => ws.find((w) => w.id === id)).filter(Boolean), ...ws.filter((w) => !order.includes(w.id))];
+    put(secBox, ws.length ? rows.map((w) => {
+      const on = order.includes(w.id);
+      const i = order.indexOf(w.id);
+      return h('div', { class: 'row sec-pick' },
+        h('label', { class: 'grow', style: 'margin:0;font-weight:400' }, h('input', { type: 'checkbox', checked: on, disabled: submitted.has(w.id), onchange: (e) => {
+          order = e.target.checked ? order.concat(w.id) : order.filter((x) => x !== w.id); paintSections();
+        } }), ` ${w.subject} (${w.teacher})`, submitted.has(w.id) ? h('span', { class: 'small muted' }, ' submitted') : null),
+        on ? h('button', { class: 'btn small', type: 'button', 'aria-label': 'Move ' + w.subject + ' up', disabled: i === 0, onclick: () => { order.splice(i - 1, 0, order.splice(i, 1)[0]); paintSections(); } }, '\u2191') : null,
+        on ? h('button', { class: 'btn small', type: 'button', 'aria-label': 'Move ' + w.subject + ' down', disabled: i === order.length - 1, onclick: () => { order.splice(i + 1, 0, order.splice(i, 1)[0]); paintSections(); } }, '\u2193') : null);
+    }) : h('p', { class: 'muted small' }, batch.value ? 'This batch has no subject workspaces yet. Assign them on the Workspaces tab.' : 'Choose the batch first.'));
+  }
+  batch.addEventListener('change', paintSections);
+  paintSections();
+  const dlg = openDialog(exam ? 'Change exam' : 'New exam', h('form', { class: 'stack', onsubmit: async (ev) => {
+    ev.preventDefault(); err.textContent = '';
+    try {
+      if (exam) await api('PUT', '/api/admin/exams/' + exam.id, { name: name.value, exam_date: day.value, workspace_ids: order });
+      else {
+        const r = await api('POST', '/api/admin/exams', { name: name.value, exam_date: day.value, batch_id: Number(batch.value), template_id: Number(tpl.value), workspace_ids: order });
+        location.hash = '#/admin/exams/' + r.id;
+      }
+      dlg.close(); toast(exam ? 'Exam saved.' : 'Exam created. The teachers can see it now.'); render();
+    } catch (e) { err.textContent = e.message; }
+  } }, field('Name', name), h('div', { class: 'grid2' }, field('Date', day), field('Batch', batch)),
+  field('Paper format', tpl, 'Every subject uses this format for its part of the paper.'),
+  h('div', { class: 'field' }, h('label', {}, 'Sections, in the order they appear in the paper'), secBox),
+  err, h('button', { class: 'btn primary', type: 'submit' }, exam ? 'Save exam' : 'Create exam')));
+}
+
+async function adminExam(d, body, examId) {
+  const e = await api('GET', '/api/admin/exams/' + examId);
+  let order = e.sections.map((s) => s.id);
+  const saveOrder = h('button', { class: 'btn small', type: 'button', hidden: true, onclick: () => adminCall(() => api('POST', `/api/admin/exams/${e.id}/order`, { section_ids: order }), 'Subject order saved.') }, 'Save this order');
+  const list = h('ol', { class: 'exam-sections' });
+  function paint() {
+    put(list, order.map((sid, i) => {
+      const s = e.sections.find((x) => x.id === sid);
+      return h('li', {}, h('div', { class: 'grow' }, h('strong', {}, s.subject), h('span', { class: 'muted' }, ' ' + s.teacher),
+        h('div', { class: 'small muted' }, s.submitted ? `Submitted: ${s.paper_title}` : s.drafts ? `Working on it (${s.drafts} draft${s.drafts === 1 ? '' : 's'})` : 'Not started')),
+      s.submitted ? chip('In', 'final') : chip('Pending', 'set_aside'),
+      s.submitted ? h('a', { class: 'btn small', href: '#/paper/' + s.paper_id }, 'View') : null,
+      s.submitted ? h('button', { class: 'btn small', type: 'button', onclick: () => {
+        const reason = prompt(`Ask ${s.teacher} for a new ${s.subject} paper? Add a note for them (optional):`, '');
+        if (reason !== null) adminCall(() => api('POST', `/api/admin/exams/${e.id}/sections/${s.id}/return`, { reason }), 'Returned to the teacher.');
+      } }, 'Return') : null,
+      h('button', { class: 'btn small', type: 'button', 'aria-label': 'Move ' + s.subject + ' up', disabled: i === 0, onclick: () => { order.splice(i - 1, 0, order.splice(i, 1)[0]); saveOrder.hidden = false; paint(); } }, '\u2191'),
+      h('button', { class: 'btn small', type: 'button', 'aria-label': 'Move ' + s.subject + ' down', disabled: i === order.length - 1, onclick: () => { order.splice(i + 1, 0, order.splice(i, 1)[0]); saveOrder.hidden = false; paint(); } }, '\u2193'));
+    }));
+  }
+  paint();
+  body.append(h('div', { class: 'crumbs' }, h('a', { href: '#/admin/exams' }, 'All exams')),
+    h('div', { class: 'card stack' },
+      h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, e.name),
+        h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)}). Format ${e.template}, ${e.marks_per_section} marks per subject.`)),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => examEditor(d, e) }, 'Change'),
+        h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+          if (!confirm('Delete this exam? Submitted papers stay with the teachers.')) return;
+          if (await attempt(() => api('DELETE', '/api/admin/exams/' + e.id))) { location.hash = '#/admin/exams'; }
+        } }, 'Delete'))),
+      h('div', { class: 'row' }, h('strong', {}, `${e.submitted} of ${e.total} sections in`),
+        h('progress', { class: 'read grow', max: e.total || 1, value: e.submitted, 'aria-label': 'Sections submitted' })),
+      list, h('div', { class: 'row' }, saveOrder),
+      e.complete
+        ? h('div', { class: 'banner' }, h('div', { class: 'row spread' }, h('span', {}, 'Every section is in. The full paper is ready, with questions numbered straight through and one answer key.'),
+          h('a', { class: 'btn primary', href: '#/exam/' + e.id }, 'Open the full paper')))
+        : h('p', { class: 'hint' }, 'The full paper is put together when every section is in. Teachers who have not submitted are reminded 7 days and 1 day before the exam.')));
+}
+
 function adminPeople(d, body) {
-  const f = { name: h('input', { type: 'text', required: true }), username: h('input', { type: 'text', required: true, autocomplete: 'off' }), password: h('input', { type: 'password', required: true, autocomplete: 'new-password' }) };
+  const f = { name: h('input', { type: 'text', required: true }), username: h('input', { type: 'text', required: true, autocomplete: 'off' }), password: h('input', { type: 'password', required: true, autocomplete: 'new-password' }),
+    email: h('input', { type: 'email', autocomplete: 'off' }) };
   body.append(h('div', { class: 'card' }, h('table', {},
-    h('thead', {}, h('tr', {}, ['Name', 'Username', 'Role', ''].map((x) => h('th', {}, x)))),
+    h('thead', {}, h('tr', {}, ['Name', 'Username', 'Role', 'E-mail for reminders', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.users.map((u) => h('tr', {}, h('td', {}, u.name), h('td', {}, u.username), h('td', {}, u.role),
+      h('td', {}, u.email || h('span', { class: 'muted' }, 'none')),
       h('td', { class: 'row' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => {
+          const email = prompt('E-mail address for ' + u.name + ' (used when a reminder cannot be pushed to their phone; leave empty for none):', u.email || '');
+          if (email !== null) adminCall(() => api('PUT', '/api/admin/users/' + u.id, { email }), 'E-mail saved.');
+        } }, 'E-mail'),
         h('button', { class: 'btn small', type: 'button', onclick: () => {
           const pw = prompt('New password for ' + u.name + ' (at least 8 characters):');
           if (pw) adminCall(() => api('POST', `/api/admin/users/${u.id}/password`, { password: pw }), 'Password reset.');
@@ -1543,9 +1713,10 @@ function adminPeople(d, body) {
         h('button', { class: 'btn small danger', type: 'button', onclick: () => confirm('Delete ' + u.name + '?') && adminCall(() => api('DELETE', '/api/admin/users/' + u.id), 'Account deleted.') }, 'Delete'))))))),
   h('form', { class: 'card', style: 'margin-top:1.25rem;max-width:480px', onsubmit: (ev) => {
     ev.preventDefault();
-    adminCall(() => api('POST', '/api/admin/users', { name: f.name.value, username: f.username.value, password: f.password.value, role: 'teacher' }), 'Teacher account created.');
+    adminCall(() => api('POST', '/api/admin/users', { name: f.name.value, username: f.username.value, password: f.password.value, role: 'teacher', email: f.email.value }), 'Teacher account created.');
   } }, h('h2', { style: 'margin-bottom:1rem' }, 'New teacher account'), field('Full name', f.name), field('Username', f.username),
   field('Starting password', f.password, 'At least 8 characters. The teacher can change it after signing in.'),
+  field('E-mail (optional)', f.email, 'For exam reminders when they do not reach the phone.'),
   h('button', { class: 'btn primary', type: 'submit' }, 'Create account')));
 }
 

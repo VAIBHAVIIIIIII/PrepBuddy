@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import traceback
 from http.cookies import SimpleCookie
@@ -19,13 +20,16 @@ from urllib.parse import parse_qs, urlparse
 import ai
 import control
 import exporter
+import exams as exam_schedule
 import db
 import engine
 import figures
 import imports
 import library
+import notify
 import syllabus
 import tenancy
+import webpush
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 SESSION_TTL = 12 * 3600
@@ -275,7 +279,7 @@ def locked_message(inst):
 @route("GET", r"/api/me", role=None, access="always")
 def api_me(ctx):
     u = ctx.user
-    return {"user": {k: u[k] for k in ("id", "username", "name", "role")} if u else None,
+    return {"user": dict({k: u[k] for k in ("id", "username", "name", "role")}, unread=notify.unread(ctx.conn, u["id"])) if u else None,
             "institute": institute_json(ctx.institute), "licence": licence_json(ctx.institute) if u else None,
             "host_institute": bool(ctx.institute and ctx.institute.get("from_host"))}
 
@@ -348,7 +352,7 @@ def admin_overview(ctx):
     for s in c.execute("SELECT id, name, master_key FROM subjects ORDER BY name"):
         subjects.append({"id": s["id"], "name": s["name"], "master": bool(s["master_key"]), "topics": topic_list(c, s["id"])})
     return {
-        "users": [dict(u) for u in c.execute("SELECT id, username, name, role FROM users ORDER BY role, name")],
+        "users": [dict(u) for u in c.execute("SELECT id, username, name, role, email FROM users ORDER BY role, name")],
         "batches": [dict(b) for b in c.execute("SELECT id, name FROM batches ORDER BY name")],
         "subjects": subjects,
         "workspaces": [workspace_json(c, w, False) for w in c.execute(WS_SELECT + " ORDER BY b.name, s.name")],
@@ -375,7 +379,24 @@ def admin_add_user(ctx):
     if len(password) < 8:
         raise ApiError(400, "Use at least 8 characters for the password.")
     uid = _unique(lambda: db.create_user(ctx.conn, username, name, password, role), "That username is taken.")
+    ctx.conn.execute("UPDATE users SET email = ? WHERE id = ?", (clean_email(ctx.body.get("email")), uid))
     return {"id": uid}
+
+
+def clean_email(value):
+    value = str(value or "").strip()
+    if value and not re.fullmatch(r"[^@\s<>,;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}", value):
+        raise ApiError(400, "That e-mail address does not look right.")
+    return value
+
+
+@route("PUT", r"/api/admin/users/(\d+)", role="admin")
+def admin_edit_user(ctx, uid):
+    """The e-mail address reminders fall back to when web push does not reach the person."""
+    if not ctx.conn.execute("SELECT 1 FROM users WHERE id = ?", (int(uid),)).fetchone():
+        raise ApiError(404, "User not found.")
+    ctx.conn.execute("UPDATE users SET email = ? WHERE id = ?", (clean_email(ctx.body.get("email")), int(uid)))
+    return {"ok": True}
 
 
 @route("POST", r"/api/admin/users/(\d+)/password", role="admin")
@@ -411,6 +432,8 @@ def admin_add_batch(ctx):
 def admin_delete_batch(ctx, bid):
     if ctx.conn.execute("SELECT 1 FROM workspaces WHERE batch_id = ?", (int(bid),)).fetchone():
         raise ApiError(400, "This batch still has workspaces.")
+    if ctx.conn.execute("SELECT 1 FROM exams WHERE batch_id = ?", (int(bid),)).fetchone():
+        raise ApiError(400, "This batch has exams. Delete them first.")
     ctx.conn.execute("DELETE FROM batches WHERE id = ?", (int(bid),))
     return {"ok": True}
 
@@ -485,6 +508,8 @@ def admin_delete_workspace(ctx, wid):
     if ctx.conn.execute("SELECT 1 FROM questions WHERE workspace_id = ?", (wid,)).fetchone() or \
             ctx.conn.execute("SELECT 1 FROM papers WHERE workspace_id = ?", (wid,)).fetchone():
         raise ApiError(400, "This workspace has questions or papers, so it cannot be removed.")
+    if ctx.conn.execute("SELECT 1 FROM exam_sections WHERE workspace_id = ?", (wid,)).fetchone():
+        raise ApiError(400, "This workspace is a section of an exam. Remove it from the exam first.")
     ctx.conn.execute("DELETE FROM workspaces WHERE id = ?", (wid,))
     return {"ok": True}
 
@@ -506,6 +531,8 @@ def admin_edit_template(ctx, tid):
 
 @route("DELETE", r"/api/admin/templates/(\d+)", role="admin")
 def admin_delete_template(ctx, tid):
+    if ctx.conn.execute("SELECT 1 FROM exams WHERE template_id = ?", (int(tid),)).fetchone():
+        raise ApiError(400, "An exam uses this format. Delete or change that exam first.")
     ctx.conn.execute("DELETE FROM templates WHERE id = ?", (int(tid),))
     return {"ok": True}
 
@@ -758,7 +785,8 @@ def ws_generate(ctx, ws):
         pid = engine.generate_paper(ctx.conn, ws, int(b.get("template_id") or 0), b.get("topic_ids") or [],
                                     counts, str(b.get("title") or ""), b.get("seed"),
                                     priorities=b.get("priorities"), levels=b.get("levels"),
-                                    library_exams=exams(ctx) if b.get("library") else None)
+                                    library_exams=exams(ctx) if b.get("library") else None,
+                                    exam_section_id=b.get("exam_section_id") or None)
     except (TypeError, ValueError):
         raise ApiError(400, "Check the counts and the seed: they must be whole numbers.")
     return {"paper_id": pid}
@@ -1319,6 +1347,124 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
+# ----------------------------------------------------------------------------------------------
+# Exams: schedule (admin), sections (teacher), progress and the assembled paper
+# ----------------------------------------------------------------------------------------------
+
+@route("GET", r"/api/admin/exams", role="admin")
+def admin_exams(ctx):
+    return {"exams": exam_schedule.list_exams(ctx.conn)}
+
+
+@route("POST", r"/api/admin/exams", role="admin")
+def admin_add_exam(ctx):
+    b = ctx.body
+    try:
+        batch, tpl = int(b.get("batch_id") or 0), int(b.get("template_id") or 0)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Choose a batch and a paper format.")
+    ids = b.get("workspace_ids") if isinstance(b.get("workspace_ids"), list) else []
+    return {"id": exam_schedule.create_exam(ctx.conn, b.get("name"), b.get("exam_date"), batch, tpl, ids)}
+
+
+@route("GET", r"/api/admin/exams/(\d+)", role="admin")
+def admin_exam(ctx, eid):
+    return exam_schedule.exam_json(ctx.conn, exam_schedule.exam_row(ctx.conn, int(eid)))
+
+
+@route("PUT", r"/api/admin/exams/(\d+)", role="admin")
+def admin_edit_exam(ctx, eid):
+    b = ctx.body
+    ids = b.get("workspace_ids") if isinstance(b.get("workspace_ids"), list) else None
+    exam_schedule.update_exam(ctx.conn, int(eid), b.get("name"), b.get("exam_date"), ids)
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/admin/exams/(\d+)", role="admin")
+def admin_delete_exam(ctx, eid):
+    exam_schedule.delete_exam(ctx.conn, int(eid))
+    return {"ok": True}
+
+
+@route("POST", r"/api/admin/exams/(\d+)/order", role="admin")
+def admin_exam_order(ctx, eid):
+    ids = ctx.body.get("section_ids")
+    exam_schedule.reorder(ctx.conn, int(eid), ids if isinstance(ids, list) else [])
+    return {"ok": True}
+
+
+@route("POST", r"/api/admin/exams/(\d+)/sections/(\d+)/return", role="admin")
+def admin_exam_return(ctx, eid, sid):
+    exam_schedule.return_section(ctx.conn, int(eid), int(sid), ctx.body.get("reason") or "")
+    return {"ok": True}
+
+
+@route("GET", r"/api/admin/exams/(\d+)/paper", role="admin")
+def admin_exam_paper(ctx, eid):
+    """The full paper, from the finalized section papers only (admins never see the banks)."""
+    try:
+        return exam_schedule.assembled(ctx.conn, int(eid), library_visible=library_lent(ctx))
+    except exam_schedule.ExamError as exc:
+        raise ApiError(409, str(exc))
+
+
+@route("GET", r"/api/my/exams", role="teacher")
+def my_exams(ctx):
+    return {"sections": exam_schedule.teacher_exams(ctx.conn, ctx.user["id"])}
+
+
+# ----------------------------------------------------------------------------------------------
+# Notifications: the in-app list, and web push subscriptions (the browser side comes with the PWA)
+# ----------------------------------------------------------------------------------------------
+
+@route("GET", r"/api/notifications")
+def notifications(ctx):
+    return {"unread": notify.unread(ctx.conn, ctx.user["id"]), "items": notify.listing(ctx.conn, ctx.user["id"])}
+
+
+@route("POST", r"/api/notifications/read", access="read")
+def notifications_read(ctx):
+    ids = ctx.body.get("ids")
+    try:
+        notify.mark_read(ctx.conn, ctx.user["id"], ids if isinstance(ids, list) else None)
+    except (TypeError, ValueError):
+        raise ApiError(400, "Send the ids of the notes to mark.")
+    return {"unread": notify.unread(ctx.conn, ctx.user["id"])}
+
+
+@route("GET", r"/api/push/key")
+def push_key(ctx):
+    return {"enabled": webpush.enabled(), "public_key": webpush.public_key()}
+
+
+@route("POST", r"/api/push/subscribe", access="read")
+def push_subscribe(ctx):
+    if not webpush.enabled():
+        raise ApiError(400, "Web push is not set up on this server.")
+    try:
+        notify.subscribe(ctx.conn, ctx.user["id"], ctx.body.get("subscription"))
+    except webpush.PushError as exc:
+        raise ApiError(400, str(exc))
+    return {"ok": True}
+
+
+@route("POST", r"/api/push/unsubscribe", access="read")
+def push_unsubscribe(ctx):
+    notify.unsubscribe(ctx.conn, ctx.user["id"], ctx.body.get("endpoint"))
+    return {"ok": True}
+
+
+def reminder_loop(minutes):
+    """Every few minutes, send the reminders that are due (they are logged, so nothing goes out twice)."""
+    base = os.environ.get("PAPER_DESK_BASE_URL", "").rstrip("/")
+    while True:
+        try:
+            exam_schedule.reminder_pass(base_url=base)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(minutes * 60)
+
+
 def prepare_data():
     """Create control.db and the first owner account, and bring every institute's file up to date.
     Returns the new owner password when one was created."""
@@ -1366,6 +1512,9 @@ def main():
         print(f"Sign in at http://{args.host}:{args.port}/owner and create institutes there.")
         print("=" * 60)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    minutes = float(os.environ.get("PAPER_DESK_REMINDER_MINUTES") or 15)
+    if minutes > 0:
+        threading.Thread(target=reminder_loop, args=(minutes,), daemon=True, name="reminders").start()
     print(f"Paper Desk is running at http://{args.host}:{args.port}")
     try:
         httpd.serve_forever()

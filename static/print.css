@@ -43,3 +43,4 @@ table.matrix th { font-weight: 700; }
 .pgroup { margin: 0 0 11px; }
 .key em.unverified { font-style: italic; }
 .key img.fig { display: block; max-width: 60mm; margin-top: 3px; }
+.subject-head { font-size: 15pt; text-transform: uppercase; letter-spacing: .04em; border-bottom: 2px solid #000; margin: 14px 0 6px; }

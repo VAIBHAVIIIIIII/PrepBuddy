@@ -18,7 +18,9 @@ CREATE TABLE IF NOT EXISTS users (
     name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'teacher')),
     pw_salt TEXT NOT NULL,
-    pw_hash TEXT NOT NULL
+    pw_hash TEXT NOT NULL,
+    -- for reminders by email when web push does not reach the person (phase 5); '' = none
+    email TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
@@ -128,7 +130,9 @@ CREATE TABLE IF NOT EXISTS papers (
     -- 1 = the teacher chose to draw PYQ library questions too (replacements then may come from it as well)
     use_library INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
-    finalized_at REAL
+    finalized_at REAL,
+    -- the exam section this paper is made for (phase 5): finalizing it submits it to the admin
+    exam_section_id INTEGER REFERENCES exam_sections(id) ON DELETE SET NULL
 );
 -- part: 'cur' = from the running cycle, 'next' = taken after the topic's cycle ran out
 -- source_kind: 'own' = a question of the bank (question_id), 'library' = a PYQ library question (lib_qid)
@@ -200,6 +204,59 @@ CREATE TABLE IF NOT EXISTS paper_replacements (
     new_qid INTEGER NOT NULL,
     old_kind TEXT NOT NULL DEFAULT 'own',
     new_kind TEXT NOT NULL DEFAULT 'own'
+);
+-- Phase 5: an exam for one batch, made of one section per subject workspace, all in one paper format.
+-- exam_date is a calendar day in Asia/Kolkata (YYYY-MM-DD).
+CREATE TABLE IF NOT EXISTS exams (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    exam_date TEXT NOT NULL,
+    batch_id INTEGER NOT NULL REFERENCES batches(id),
+    template_id INTEGER NOT NULL REFERENCES templates(id),
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+-- pos: the subject order in the assembled paper. paper_id: the finalized paper that was submitted (NULL = pending).
+CREATE TABLE IF NOT EXISTS exam_sections (
+    id INTEGER PRIMARY KEY,
+    exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    pos INTEGER NOT NULL DEFAULT 0,
+    paper_id INTEGER REFERENCES papers(id) ON DELETE SET NULL,
+    submitted_at REAL,
+    UNIQUE (exam_id, workspace_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sections_ws ON exam_sections (workspace_id);
+-- the in-app notification list
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    link TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
+    read_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_user ON notifications (user_id, read_at);
+-- one row per reminder sent: the UNIQUE key is what makes reminders go out once
+CREATE TABLE IF NOT EXISTS reminder_log (
+    id INTEGER PRIMARY KEY,
+    exam_id INTEGER NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    sent_on TEXT NOT NULL,
+    channels TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
+    UNIQUE (exam_id, user_id, kind)
+);
+-- web push subscriptions of a person's browsers and phones
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
+    failures INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -360,6 +417,11 @@ def migrate(conn):
                      "SELECT id, paper_id, section_idx, pos, question_id, topic_id, part FROM paper_items_old")
         conn.execute("DROP TABLE paper_items_old")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_paper ON paper_items (paper_id)")
+    # phase 5: exam sections on papers, e-mail addresses for reminders (the new tables come from SCHEMA)
+    if "exam_section_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(papers)")}:
+        conn.execute("ALTER TABLE papers ADD COLUMN exam_section_id INTEGER REFERENCES exam_sections(id) ON DELETE SET NULL")
+    if "email" not in {row["name"] for row in conn.execute("PRAGMA table_info(users)")}:
+        conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
     # phase 4: solution pictures, unverified AI drafts, Word uploads and reading without AI
     q_cols = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
     if "solution_figure_id" not in q_cols:

@@ -20,8 +20,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
 import control  # noqa: E402
 import db  # noqa: E402
 import engine  # noqa: E402
+import exams as exam_schedule  # noqa: E402
 import figures  # noqa: E402
 import imports  # noqa: E402
+import notify  # noqa: E402
 import server  # noqa: E402
 import tenancy  # noqa: E402
 
@@ -71,6 +73,10 @@ def seed(slug, mark, valid_until, exams=("JEE_MAIN",)):
         final = engine.generate_paper(conn, ws, tpl, topics, {}, f"Paper {mark} final")
         engine.finalize_paper(conn, final)
         engine.generate_paper(conn, ws, tpl, topics, {}, f"Paper {mark} draft")
+        # an exam with the workspace's section, and its notes (phase 5): they must never leak either
+        tpl_row = conn.execute("SELECT id FROM templates LIMIT 1").fetchone()[0]
+        exam_schedule.create_exam(conn, f"Exam {mark}", (control.today_ist() + timedelta(days=5)).isoformat(), batch, tpl_row, [ws])
+        notify.add_in_app(conn, teacher, f"Note {mark}", f"Body {mark}")
         batch_id = imports.new_batch(conn, ws, "photos", f"Upload {mark}")
         imports.add_image(conn, batch_id, b"\x89PNG\r\n\x1a\n" + mark.encode() * 20)
         conn.commit()
