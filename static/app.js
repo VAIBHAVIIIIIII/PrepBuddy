@@ -1554,12 +1554,12 @@ function finalizeDialog(p) {
 async function viewAdmin(tab, extra) {
   const data = await api('GET', '/api/admin/overview');
   data.extra = extra;
-  const tabs = [['exams', 'Exams'], ['workspaces', 'Workspaces'], ['people', 'People'], ['subjects', 'Subjects and topics'], ['formats', 'Paper formats']];
+  const tabs = [['exams', 'Exams'], ['workspaces', 'Workspaces'], ['people', 'People'], ['subjects', 'Subjects and topics'], ['formats', 'Paper formats'], ['print', 'Printing']];
   const body = h('div');
   mount(shell(h('h1', {}, 'Admin'),
     h('p', { class: 'muted' }, 'You set up who teaches what. Question banks stay private to each teacher.'),
     h('nav', { class: 'tabs' }, tabs.map(([k, l]) => h('a', { href: '#/admin/' + k, 'aria-current': k === tab ? 'page' : null }, l))), body));
-  await ({ exams: adminExams, workspaces: adminWorkspaces, people: adminPeople, subjects: adminSubjects, formats: adminFormats }[tab] || adminWorkspaces)(data, body);
+  await ({ exams: adminExams, workspaces: adminWorkspaces, people: adminPeople, subjects: adminSubjects, formats: adminFormats, print: adminPrint }[tab] || adminWorkspaces)(data, body);
 }
 
 const reloadAdmin = () => render();
@@ -1615,6 +1615,7 @@ async function adminExams(d, body) {
 function examEditor(d, exam) {
   const name = h('input', { type: 'text', required: true, value: exam ? exam.name : '', maxlength: 120, placeholder: 'For example Unit test 3' });
   const day = h('input', { type: 'date', required: true, value: exam ? exam.exam_date : '' });
+  const duration = h('input', { type: 'text', maxlength: 40, value: exam ? exam.duration : '', placeholder: 'For example 3 hours' });
   const batch = h('select', { required: true, disabled: !!exam, value: exam ? exam.batch_id : '' }, h('option', { value: '' }, 'Choose a batch'), options(d.batches, (b) => b.name));
   const tpl = h('select', { required: true, disabled: !!exam, value: exam ? exam.template_id : '' }, h('option', { value: '' }, 'Choose a format'), options(state.templates, (t) => t.name));
   const secBox = h('div', { class: 'stack', style: 'gap:.3rem' });
@@ -1641,15 +1642,16 @@ function examEditor(d, exam) {
   const dlg = openDialog(exam ? 'Change exam' : 'New exam', h('form', { class: 'stack', onsubmit: async (ev) => {
     ev.preventDefault(); err.textContent = '';
     try {
-      if (exam) await api('PUT', '/api/admin/exams/' + exam.id, { name: name.value, exam_date: day.value, workspace_ids: order });
+      if (exam) await api('PUT', '/api/admin/exams/' + exam.id, { name: name.value, exam_date: day.value, duration: duration.value, workspace_ids: order });
       else {
-        const r = await api('POST', '/api/admin/exams', { name: name.value, exam_date: day.value, batch_id: Number(batch.value), template_id: Number(tpl.value), workspace_ids: order });
+        const r = await api('POST', '/api/admin/exams', { name: name.value, exam_date: day.value, duration: duration.value, batch_id: Number(batch.value), template_id: Number(tpl.value), workspace_ids: order });
         location.hash = '#/admin/exams/' + r.id;
       }
       dlg.close(); toast(exam ? 'Exam saved.' : 'Exam created. The teachers can see it now.'); render();
     } catch (e) { err.textContent = e.message; }
   } }, field('Name', name), h('div', { class: 'grid2' }, field('Date', day), field('Batch', batch)),
   field('Paper format', tpl, 'Every subject uses this format for its part of the paper.'),
+  field('Duration (optional)', duration, 'Printed on the first page. Left empty, the usual duration from Printing is used.'),
   h('div', { class: 'field' }, h('label', {}, 'Sections, in the order they appear in the paper'), secBox),
   err, h('button', { class: 'btn primary', type: 'submit' }, exam ? 'Save exam' : 'Create exam')));
 }
@@ -1678,7 +1680,7 @@ async function adminExam(d, body, examId) {
   body.append(h('div', { class: 'crumbs' }, h('a', { href: '#/admin/exams' }, 'All exams')),
     h('div', { class: 'card stack' },
       h('div', { class: 'row spread' }, h('div', {}, h('h2', {}, e.name),
-        h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)}). Format ${e.template}, ${e.marks_per_section} marks per subject.`)),
+        h('div', { class: 'small muted' }, `${e.batch}, ${e.exam_date} (${examDay(e)})${e.duration ? ', ' + e.duration : ''}. Format ${e.template}, ${e.marks_per_section} marks per subject.`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn small', type: 'button', onclick: () => examEditor(d, e) }, 'Change'),
         h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
@@ -1692,6 +1694,66 @@ async function adminExam(d, body, examId) {
         ? h('div', { class: 'banner' }, h('div', { class: 'row spread' }, h('span', {}, 'Every section is in. The full paper is ready, with questions numbered straight through and one answer key.'),
           h('a', { class: 'btn primary', href: '#/exam/' + e.id }, 'Open the full paper')))
         : h('p', { class: 'hint' }, 'The full paper is put together when every section is in. Teachers who have not submitted are reminded 7 days and 1 day before the exam.')));
+}
+
+/* ---------- admin: the first page of printed papers ---------- */
+async function adminPrint(d, body) {
+  let tpl = await api('GET', '/api/print/template');
+  const f = {
+    institute_name: h('input', { type: 'text', maxlength: 120, value: tpl.institute_name }),
+    show_logo: h('input', { type: 'checkbox', checked: tpl.show_logo }),
+    duration: h('input', { type: 'text', maxlength: 40, value: tpl.duration, placeholder: 'For example 3 hours' }),
+    layout: h('select', {}, h('option', { value: 'one', selected: tpl.layout === 'one' }, 'One column, full width'),
+      h('option', { value: 'two', selected: tpl.layout === 'two' }, 'Two columns with a rule between')),
+    own_page: h('input', { type: 'checkbox', checked: tpl.own_page }),
+    instructions: h('textarea', { rows: 7, maxlength: 4000 }, tpl.instructions),
+    extra_lines: h('textarea', { rows: 3 }, tpl.extra_lines.join('\n')),
+  };
+  const value = () => ({ institute_name: f.institute_name.value, show_logo: f.show_logo.checked, duration: f.duration.value,
+    layout: f.layout.value, own_page: f.own_page.checked, instructions: f.instructions.value,
+    extra_lines: f.extra_lines.value.split('\n').map((x) => x.trim()).filter(Boolean) });
+  const preview = h('div', { class: 'fp-preview', 'aria-label': 'Preview of the first page' });
+  const sample = { title: 'Unit test 3', batch: 'Batch A', subject: 'Physics, Chemistry, Mathematics', total_marks: 300,
+    exam_date: new Date(Date.now() + 19800000).toISOString().slice(0, 10), sections: [
+      { subject: 'Physics', name: 'Section A', marks: 4, items: new Array(20) }, { subject: 'Physics', name: 'Section B', marks: 4, items: new Array(5) },
+      { subject: 'Chemistry', name: 'Section A', marks: 4, items: new Array(20) }, { subject: 'Chemistry', name: 'Section B', marks: 4, items: new Array(5) },
+      { subject: 'Mathematics', name: 'Section A', marks: 4, items: new Array(20) }, { subject: 'Mathematics', name: 'Section B', marks: 4, items: new Array(5) }] };
+  const paint = () => put(preview, firstPageNode(Object.assign({}, tpl, value()), sample, { ownPage: f.own_page.checked }));
+  Object.values(f).forEach((el) => el.addEventListener('input', paint));
+  Object.values(f).forEach((el) => el.addEventListener('change', paint));
+  const logoState = h('div', { class: 'row' });
+  const logoInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', class: 'visually-hidden', id: 'logo-file', onchange: async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try { tpl = await uploadFile('/api/admin/print/logo', file); toast('Logo saved.'); paintLogo(); paint(); } catch (err) { toast(err.message, true); }
+  } });
+  function paintLogo() {
+    put(logoState, tpl.logo_url ? h('img', { class: 'logo-thumb', src: tpl.logo_url, alt: 'Current logo' }) : h('span', { class: 'muted small' }, 'No logo yet.'),
+      h('label', { class: 'btn small', for: 'logo-file' }, tpl.logo_url ? 'Change logo' : 'Upload logo'),
+      tpl.logo_url ? h('button', { class: 'btn small', type: 'button', onclick: async () => {
+        tpl = await api('DELETE', '/api/admin/print/logo'); paintLogo(); paint();
+      } }, 'Remove') : null);
+  }
+  paintLogo();
+  const err = h('div', { class: 'error', role: 'alert' });
+  body.append(h('div', { class: 'print-admin' },
+    h('form', { class: 'card stack', onsubmit: async (ev) => {
+      ev.preventDefault(); err.textContent = '';
+      try { tpl = await api('PUT', '/api/admin/print/template', value()); toast('First page saved. Every paper printed from now on uses it.'); paint(); } catch (e) { err.textContent = e.message; }
+    } },
+    h('h2', {}, 'First page of every printed paper'),
+    h('p', { class: 'muted small', style: 'margin:0' }, 'The exam name, date, batch, subjects and maximum marks come from the paper itself. Maximum marks are added up from its sections.'),
+    field('Institute name', f.institute_name),
+    h('div', { class: 'field' }, h('label', {}, 'Logo'), logoState, logoInput,
+      h('label', { class: 'check' }, f.show_logo, ' Show the logo'), h('div', { class: 'hint' }, 'PNG, JPEG or WebP. It is printed at most 22 mm high.')),
+    h('div', { class: 'grid2' }, field('Usual duration', f.duration, 'An exam can set its own.'), field('Usual layout', f.layout, 'You can switch it on the print page.')),
+    h('label', { class: 'check' }, f.own_page, ' Put the first page on its own sheet, with the table of sections'),
+    field('General instructions', f.instructions, 'One instruction per line. They are numbered for you.'),
+    field('Extra lines', f.extra_lines, 'Optional, one per line, at most 8. For example Name: ________ or Roll number: ________.'),
+    err, h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Save first page'))),
+    h('div', { class: 'stack' }, h('h2', { class: 'small muted', style: 'margin:0' }, 'Preview (a sample three-subject paper)'), preview)));
+  paint();
 }
 
 function adminPeople(d, body) {

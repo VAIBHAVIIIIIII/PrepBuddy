@@ -27,6 +27,7 @@ import figures
 import imports
 import library
 import notify
+import printing
 import syllabus
 import tenancy
 import webpush
@@ -1364,7 +1365,8 @@ def admin_add_exam(ctx):
     except (TypeError, ValueError):
         raise ApiError(400, "Choose a batch and a paper format.")
     ids = b.get("workspace_ids") if isinstance(b.get("workspace_ids"), list) else []
-    return {"id": exam_schedule.create_exam(ctx.conn, b.get("name"), b.get("exam_date"), batch, tpl, ids)}
+    return {"id": exam_schedule.create_exam(ctx.conn, b.get("name"), b.get("exam_date"), batch, tpl, ids,
+                                            duration=b.get("duration", ""))}
 
 
 @route("GET", r"/api/admin/exams/(\d+)", role="admin")
@@ -1376,7 +1378,7 @@ def admin_exam(ctx, eid):
 def admin_edit_exam(ctx, eid):
     b = ctx.body
     ids = b.get("workspace_ids") if isinstance(b.get("workspace_ids"), list) else None
-    exam_schedule.update_exam(ctx.conn, int(eid), b.get("name"), b.get("exam_date"), ids)
+    exam_schedule.update_exam(ctx.conn, int(eid), b.get("name"), b.get("exam_date"), ids, b.get("duration"))
     return {"ok": True}
 
 
@@ -1420,6 +1422,44 @@ def my_exams(ctx):
 @route("GET", r"/api/notifications")
 def notifications(ctx):
     return {"unread": notify.unread(ctx.conn, ctx.user["id"]), "items": notify.listing(ctx.conn, ctx.user["id"])}
+
+
+# ----------------------------------------------------------------------------------------------
+# Printing: the institute's first-page template and logo (phase 6)
+# ----------------------------------------------------------------------------------------------
+
+def institute_name(ctx):
+    return ctx.institute["name"] if ctx.institute else ""
+
+
+@route("GET", r"/api/print/template")
+def print_template(ctx):
+    return printing.load(ctx.conn, institute_name(ctx))  # teachers print their own papers with it too
+
+
+@route("PUT", r"/api/admin/print/template", role="admin")
+def admin_print_template(ctx):
+    return printing.save(ctx.conn, ctx.body, institute_name(ctx))
+
+
+@route("POST", r"/api/admin/print/logo", role="admin", raw=True)
+def admin_print_logo(ctx):
+    printing.set_logo(ctx.conn, ctx.raw)
+    return printing.load(ctx.conn, institute_name(ctx))
+
+
+@route("DELETE", r"/api/admin/print/logo", role="admin")
+def admin_print_logo_remove(ctx):
+    printing.remove_logo(ctx.conn)
+    return printing.load(ctx.conn, institute_name(ctx))
+
+
+@route("GET", r"/api/print/logo")
+def print_logo(ctx):
+    found = printing.logo(ctx.conn)
+    if not found:
+        raise ApiError(404, "No logo.")
+    return Raw(found[0], found[1], "private, max-age=86400")  # the URL carries ?v=<time saved>, so a new logo shows at once
 
 
 @route("POST", r"/api/notifications/read", access="read")

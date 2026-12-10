@@ -4,6 +4,8 @@ body { margin: 0; background: #e9edf3; font: 12pt/1.45 'Source Serif 4', Georgia
 .toolbar { position: sticky; top: 0; background: #202124; color: #f7f7fa; padding: .65rem 1rem; display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; z-index: 5; }
 .toolbar button { background: #f1f6b8; color: #202124; border: 0; border-radius: 999px; padding: .45rem 1rem; cursor: pointer; font: inherit; font-weight: 700; }
 .toolbar label { display: flex; gap: .4rem; align-items: center; font-size: .9rem; }
+.toolbar select { font: inherit; font-size: .88rem; border-radius: 8px; padding: .2rem .4rem; }
+.toolbar .tool-link { color: #f1f6b8; font-size: .9rem; }
 .toolbar .hint { font-size: .85rem; opacity: .85; margin-left: auto; }
 .page { background: #fff; max-width: 210mm; margin: 1rem auto; padding: 16mm 16mm 18mm; box-shadow: 0 2px 14px #0003; }
 header.paper-head { border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
@@ -19,7 +21,10 @@ header.paper-head h1 { font-size: 17pt; margin: 0 0 4px; }
 .opts { list-style: none; padding: 0; margin: 4px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; }
 .opts li { display: flex; gap: 6px; }
 .blank { margin-top: 4px; font-size: 10pt; }
-.key { break-before: page; }
+.key.separate { break-before: page; }
+.key h2 { font-size: 14pt; margin: 0 0 2px; }
+.key-meta { font-size: 10pt; margin-bottom: 8px; }
+.key tr.key-subject th { background: #eee; text-transform: uppercase; letter-spacing: .04em; }
 .key table { border-collapse: collapse; width: 100%; font-size: 11pt; }
 .key th, .key td { border: 1px solid #000; padding: 3px 8px; text-align: left; vertical-align: top; }
 .sol { margin: 0 0 8px; break-inside: avoid; font-size: 10.5pt; }
@@ -44,3 +49,38 @@ table.matrix th { font-weight: 700; }
 .key em.unverified { font-style: italic; }
 .key img.fig { display: block; max-width: 60mm; margin-top: 3px; }
 .subject-head { font-size: 15pt; text-transform: uppercase; letter-spacing: .04em; border-bottom: 2px solid #000; margin: 14px 0 6px; }
+
+/* ---------- phase 6: layouts ---------- */
+.q, .keep, table.matrix, img.fig, .opts, .passage { break-inside: avoid; }
+.opts.long { grid-template-columns: 1fr; }
+.sec h2, .subject-head { break-after: avoid; }
+/* two columns with a rule between; a subject heading runs across both */
+.qs.layout-two { column-count: 2; column-gap: 8mm; column-rule: 1px solid #000; column-fill: auto; }
+.qs.layout-two .subject-head { column-span: all; }
+.qs.layout-two .sec:first-child, .qs.layout-two .subject-head + .sec { margin-top: 0; }
+.qs.layout-two .fig { max-width: 100%; }
+.qs.layout-two table.matrix { width: 100%; table-layout: fixed; }
+.qs.layout-two table.matrix td { overflow-wrap: anywhere; }
+.qs.layout-two .q .no { min-width: 22px; }
+@media screen { .qs.layout-two { column-fill: balance; } }
+
+/* ---------- phase 6: the first page ---------- */
+.first-page { border: 2px solid #000; padding: 10px 14px 12px; margin-bottom: 14px; font-family: 'Atkinson Hyperlegible', Arial, sans-serif; }
+.first-page.own-page { break-after: page; min-height: 240mm; display: flex; flex-direction: column; gap: 4px; border: 0; padding: 0; }
+.fp-brand { display: flex; align-items: center; justify-content: center; gap: 14px; }
+.fp-logo { max-height: 22mm; max-width: 45mm; object-fit: contain; }
+.fp-inst { font-size: 18pt; font-weight: 700; letter-spacing: .02em; text-align: center; }
+.fp-exam { font-family: 'Source Serif 4', Georgia, serif; font-size: 17pt; text-align: center; margin: 6px 0 8px; }
+.fp-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(42mm, 1fr)); border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; }
+.fp-fact { display: flex; flex-direction: column; padding: 4px 6px; }
+.fp-label { font-size: 8.5pt; text-transform: uppercase; letter-spacing: .05em; }
+.fp-value { font-size: 11pt; font-weight: 700; }
+.fp-lines { display: grid; gap: 8px; margin: 12px 0 4px; font-size: 11pt; }
+.fp-outline { border-collapse: collapse; width: 100%; margin: 12px 0 4px; font-size: 10.5pt; }
+.fp-outline th, .fp-outline td { border: 1px solid #000; padding: 3px 8px; text-align: left; }
+.fp-outline tfoot td { font-weight: 700; }
+.fp-instr h2 { font-size: 12pt; margin: 12px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
+.fp-instr ol { margin: 0; padding-left: 20px; font-size: 10.5pt; display: grid; gap: 3px; }
+.own-page .fp-inst { font-size: 22pt; }
+.own-page .fp-exam { font-size: 22pt; margin: 14px 0; }
+.own-page .fp-instr ol { font-size: 11.5pt; gap: 5px; }

@@ -24,6 +24,7 @@ import exams as exam_schedule  # noqa: E402
 import figures  # noqa: E402
 import imports  # noqa: E402
 import notify  # noqa: E402
+import printing  # noqa: E402
 import server  # noqa: E402
 import tenancy  # noqa: E402
 
@@ -77,6 +78,8 @@ def seed(slug, mark, valid_until, exams=("JEE_MAIN",)):
         tpl_row = conn.execute("SELECT id FROM templates LIMIT 1").fetchone()[0]
         exam_schedule.create_exam(conn, f"Exam {mark}", (control.today_ist() + timedelta(days=5)).isoformat(), batch, tpl_row, [ws])
         notify.add_in_app(conn, teacher, f"Note {mark}", f"Body {mark}")
+        # the first-page template (phase 6) carries the mark too
+        printing.save(conn, {"institute_name": f"Print {mark}", "instructions": f"Rule {mark}", "extra_lines": [f"Line {mark}"]})
         batch_id = imports.new_batch(conn, ws, "photos", f"Upload {mark}")
         imports.add_image(conn, batch_id, b"\x89PNG\r\n\x1a\n" + mark.encode() * 20)
         conn.commit()

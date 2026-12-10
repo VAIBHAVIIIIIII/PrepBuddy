@@ -65,7 +65,14 @@ def _check_workspaces(conn, batch_id, workspace_ids):
     return ids
 
 
-def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, today=None):
+def _duration(value):
+    text = " ".join(str(value or "").split())
+    if len(text) > 40:
+        raise ExamError("The duration can be at most 40 characters, for example 3 hours.")
+    return text
+
+
+def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, today=None, duration=""):
     name = str(name or "").strip()[:120]
     if not name:
         raise ExamError("Give the exam a name.")
@@ -77,8 +84,8 @@ def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, tod
     if not conn.execute("SELECT 1 FROM templates WHERE id = ?", (template_id,)).fetchone():
         raise ExamError("Choose a paper format.")
     ids = _check_workspaces(conn, int(batch_id), workspace_ids)
-    exam_id = conn.execute("INSERT INTO exams (name, exam_date, batch_id, template_id) VALUES (?, ?, ?, ?)",
-                           (name, day.isoformat(), int(batch_id), int(template_id))).lastrowid
+    exam_id = conn.execute("INSERT INTO exams (name, exam_date, batch_id, template_id, duration) VALUES (?, ?, ?, ?, ?)",
+                           (name, day.isoformat(), int(batch_id), int(template_id), _duration(duration))).lastrowid
     for pos, w in enumerate(ids):
         conn.execute("INSERT INTO exam_sections (exam_id, workspace_id, pos) VALUES (?, ?, ?)", (exam_id, w, pos))
     for t in {r[0] for r in conn.execute(
@@ -88,9 +95,11 @@ def create_exam(conn, name, exam_date, batch_id, template_id, workspace_ids, tod
     return exam_id
 
 
-def update_exam(conn, exam_id, name=None, exam_date=None, workspace_ids=None):
-    """Rename, move the date, or change the sections (order, add, remove pending ones)."""
+def update_exam(conn, exam_id, name=None, exam_date=None, workspace_ids=None, duration=None):
+    """Rename, move the date, set the duration, or change the sections (order, add, remove pending ones)."""
     exam = exam_row(conn, exam_id)
+    if duration is not None:
+        conn.execute("UPDATE exams SET duration = ? WHERE id = ?", (_duration(duration), exam["id"]))
     if name is not None:
         name = str(name).strip()[:120]
         if not name:
@@ -140,8 +149,8 @@ def exam_json(conn, exam, today=None):
     today = today or control.today_ist()
     secs = [_section_json(conn, s) for s in sections(conn, exam["id"])]
     spec = json.loads(exam["template_spec"])
-    return {"id": exam["id"], "name": exam["name"], "exam_date": exam["exam_date"], "batch_id": exam["batch_id"],
-            "batch": exam["batch_name"], "template_id": exam["template_id"], "template": exam["template_name"],
+    return {"id": exam["id"], "name": exam["name"], "exam_date": exam["exam_date"], "duration": exam["duration"],
+            "batch_id": exam["batch_id"], "batch": exam["batch_name"], "template_id": exam["template_id"], "template": exam["template_name"],
             "marks_per_section": sum(s["count"] * s["marks"] for s in spec["sections"]),
             "days_left": (date.fromisoformat(exam["exam_date"]) - today).days,
             "sections": secs, "submitted": sum(1 for s in secs if s["submitted"]), "total": len(secs),
@@ -262,6 +271,7 @@ def assembled(conn, exam_id, library_visible=True):
                          "questions": sum(len(x["items"]) for x in p["sections"])})
         total += p["total_marks"]
     return {"id": None, "exam_id": exam["id"], "title": exam["name"], "status": "final", "exam_date": exam["exam_date"],
+            "duration": exam["duration"],
             "subject": ", ".join(x["subject"] for x in subjects), "batch": exam["batch_name"], "topics": [],
             "sections": out_sections, "subjects": subjects, "total_marks": total, "notes": [],
             "library_hidden": not library_visible, "assembled": True}

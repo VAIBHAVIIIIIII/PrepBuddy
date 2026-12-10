@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS exams (
     exam_date TEXT NOT NULL,
     batch_id INTEGER NOT NULL REFERENCES batches(id),
     template_id INTEGER NOT NULL REFERENCES templates(id),
+    duration TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
 );
 -- pos: the subject order in the assembled paper. paper_id: the finalized paper that was submitted (NULL = pending).
@@ -257,6 +258,13 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     auth TEXT NOT NULL,
     created_at REAL NOT NULL DEFAULT (strftime('%s', 'now')),
     failures INTEGER NOT NULL DEFAULT 0
+);
+-- Phase 6: the institute's logo for the first page of printed papers (the template itself is JSON in meta)
+CREATE TABLE IF NOT EXISTS print_assets (
+    name TEXT PRIMARY KEY,
+    mime TEXT NOT NULL,
+    data BLOB NOT NULL,
+    updated_at REAL NOT NULL
 );
 """
 
@@ -417,6 +425,9 @@ def migrate(conn):
                      "SELECT id, paper_id, section_idx, pos, question_id, topic_id, part FROM paper_items_old")
         conn.execute("DROP TABLE paper_items_old")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_paper ON paper_items (paper_id)")
+    # phase 6: an exam's own duration for the first page
+    if "duration" not in {row["name"] for row in conn.execute("PRAGMA table_info(exams)")}:
+        conn.execute("ALTER TABLE exams ADD COLUMN duration TEXT NOT NULL DEFAULT ''")
     # phase 5: exam sections on papers, e-mail addresses for reminders (the new tables come from SCHEMA)
     if "exam_section_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(papers)")}:
         conn.execute("ALTER TABLE papers ADD COLUMN exam_section_id INTEGER REFERENCES exam_sections(id) ON DELETE SET NULL")

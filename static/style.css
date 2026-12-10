@@ -330,3 +330,26 @@ a.exam-card:hover { border-color: var(--ink); }
 .sec-pick { align-items: center; }
 h2.subject-head { margin: 1.6rem 0 .4rem; text-transform: uppercase; letter-spacing: .05em; font-size: 1.05rem;
   border-bottom: 2px solid var(--ink); padding-bottom: .2rem; }
+
+/* phase 6: printing settings and the first-page preview */
+.visually-hidden { position: absolute; width: 1px; height: 1px; max-width: 1px; padding: 0; border: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+label.check { display: flex; gap: .5rem; align-items: center; font-weight: 400; margin: 0; }
+.print-admin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.2rem; align-items: start; }
+@media (max-width: 900px) { .print-admin { grid-template-columns: 1fr; } }
+.logo-thumb { max-height: 48px; max-width: 140px; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 2px; }
+.fp-preview { background: #fff; color: #000; border-radius: 12px; box-shadow: 0 2px 14px #0002; padding: 18px; font: 10pt/1.4 'Atkinson Hyperlegible', Arial, sans-serif; overflow-wrap: anywhere; }
+.fp-preview .first-page { border: 2px solid #000; padding: 8px 10px; }
+.fp-preview .first-page.own-page { border: 0; padding: 0; }
+.fp-preview .fp-brand { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.fp-preview .fp-logo { max-height: 42px; max-width: 110px; object-fit: contain; }
+.fp-preview .fp-inst { font-size: 14pt; font-weight: 700; text-align: center; }
+.fp-preview .fp-exam { font: 700 14pt 'Source Serif 4', Georgia, serif; text-align: center; margin: 6px 0; color: #000; }
+.fp-preview .fp-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); border-top: 1.5px solid #000; border-bottom: 1.5px solid #000; }
+.fp-preview .fp-fact { display: flex; flex-direction: column; padding: 3px 5px; }
+.fp-preview .fp-label { font-size: 7pt; text-transform: uppercase; letter-spacing: .05em; }
+.fp-preview .fp-value { font-weight: 700; }
+.fp-preview .fp-lines { display: grid; gap: 6px; margin: 8px 0; }
+.fp-preview .fp-outline { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 8.5pt; }
+.fp-preview .fp-outline th, .fp-preview .fp-outline td { border: 1px solid #000; padding: 2px 6px; text-align: left; color: #000; background: #fff; }
+.fp-preview .fp-instr h2 { font-size: 10pt; margin: 8px 0 3px; text-transform: uppercase; color: #000; }
+.fp-preview .fp-instr ol { margin: 0; padding-left: 18px; display: grid; gap: 2px; }

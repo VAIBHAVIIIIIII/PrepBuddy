@@ -1062,9 +1062,9 @@ def _paper_exam(conn, section_id):
     """The exam a paper is made for: {section_id, exam_id, name, exam_date, submitted} or None."""
     if not section_id:
         return None
-    r = conn.execute("SELECT s.id, s.exam_id, s.paper_id, e.name, e.exam_date FROM exam_sections s JOIN exams e ON e.id = s.exam_id "
-                     "WHERE s.id = ?", (section_id,)).fetchone()
-    return {"section_id": r["id"], "exam_id": r["exam_id"], "name": r["name"], "exam_date": r["exam_date"],
+    r = conn.execute("SELECT s.id, s.exam_id, s.paper_id, e.name, e.exam_date, e.duration FROM exam_sections s "
+                     "JOIN exams e ON e.id = s.exam_id WHERE s.id = ?", (section_id,)).fetchone()
+    return {"section_id": r["id"], "exam_id": r["exam_id"], "name": r["name"], "exam_date": r["exam_date"], "duration": r["duration"],
             "submitted_paper": r["paper_id"]} if r else None
 
 

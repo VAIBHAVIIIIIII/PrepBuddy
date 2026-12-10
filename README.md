@@ -136,6 +136,27 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
   arrives with the PWA in phase 7. The server only sends to the browsers' push services (Google, Mozilla, Apple,
   Microsoft).
 
+## Printing
+
+- **Print page** (`/print?paper=<id>` or `/print?exam=<id>` for an assembled exam). Choose:
+  - what to print: the question paper, the paper and answer key, or the answer key only;
+  - the layout:
+    - one column, full width;
+    - two columns with a rule between. A question, a matrix table or a figure never splits, a section heading stays
+      with its first question, and a paragraph stays with its first question.
+  - whether to print the first page, and whether it gets a sheet of its own.
+
+  Then use "Print or save as PDF".
+- **First page** (Admin, Printing). It is saved per institute: the logo, institute name, usual duration and layout,
+  general instructions (one per line, numbered for you) and up to 8 extra lines (Name, Roll number...). A live
+  preview shows the result.
+  - The exam name, date, batch, subjects and maximum marks come from the paper itself. Maximum marks are always
+    added up from its sections.
+  - An exam can set its own duration.
+  - On its own sheet, the first page also lists each section with its question numbers and marks.
+- Teachers print their own papers with the same first page, but only the admin can change it. Printing works in
+  the read-only week; changing the template does not.
+
 ## How it is organised
 
 - **Workspace** = one subject for one batch, owned by one teacher (the admin assigns it).
@@ -282,6 +303,7 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     library.py      the shared PYQ library: read-only attach, pools and usage per workspace, loading
     syllabus/       the master syllabus files and SOURCES.md
     exams.py        exam schedule, sections, submission, assembly, reminders
+    printing.py     the first-page template and logo for printed papers
     notify.py       in-app notifications, web push, e-mail fallback
     webpush.py      VAPID and RFC 8291 encryption for web push
     imports.py      uploads: typed or scanned PDF, Word, photos; staging, answer keys, review and save

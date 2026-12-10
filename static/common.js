@@ -172,3 +172,53 @@ function passageNode(text, figure) {
   return h('div', { class: 'passage' }, h('div', { class: 'passage-label' }, 'Paragraph'), mathText(text, 'div', 'passage-text'),
     src ? h('img', { class: 'fig', src, alt: 'Figure for the paragraph' }) : null);
 }
+
+/* ---------- the printed first page (phase 6): used by the print page and by the admin's preview ---------- */
+function longDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso + 'T00:00:00Z');
+  return isNaN(d) ? iso : d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+function instructionItems(text) {  // one instruction per line; numbering the admin typed is dropped, the list numbers them
+  return splitLines(text).map((line) => line.replace(/^\s*(\d+|[ivx]+|[a-z])[.)]\s+/i, ''));
+}
+
+// The paper at a glance: each section with its question numbers and marks (subjects first when assembled).
+function paperOutline(paper) {
+  const rows = [];
+  let n = 0;
+  for (const sec of paper.sections) {
+    if (!sec.items.length) continue;
+    const first = n + 1;
+    n += sec.items.length;
+    rows.push({ subject: sec.subject || '', name: sec.name, range: first === n ? String(n) : `${first} to ${n}`,
+      count: sec.items.length, marks: sec.items.length * sec.marks });
+  }
+  return rows;
+}
+
+function firstPageNode(tpl, paper, opts = {}) {
+  const duration = paper.duration || (paper.exam && paper.exam.duration) || tpl.duration;
+  const date = paper.exam_date || (paper.exam && paper.exam.exam_date);
+  const fact = (label, value) => h('div', { class: 'fp-fact' }, h('span', { class: 'fp-label' }, label), h('span', { class: 'fp-value' }, value || '______________'));
+  const outline = paperOutline(paper);
+  const multi = outline.some((r) => r.subject);
+  const instr = instructionItems(tpl.instructions);
+  return h('header', { class: 'first-page' + (opts.ownPage ? ' own-page' : '') },
+    h('div', { class: 'fp-brand' },
+      tpl.show_logo && tpl.logo_url ? h('img', { class: 'fp-logo', src: tpl.logo_url, alt: tpl.institute_name ? tpl.institute_name + ' logo' : 'Logo' }) : null,
+      tpl.institute_name ? h('div', { class: 'fp-inst' }, tpl.institute_name) : null),
+    h('h1', { class: 'fp-exam' }, paper.title),
+    h('div', { class: 'fp-facts' },
+      fact('Date', longDate(date)), fact('Duration', duration), fact('Maximum marks', String(paper.total_marks)),
+      fact('Batch', paper.batch), fact(multi ? 'Subjects' : 'Subject', paper.subject)),
+    tpl.extra_lines && tpl.extra_lines.length ? h('div', { class: 'fp-lines' }, tpl.extra_lines.map((line) => h('div', {}, line))) : null,
+    opts.ownPage && outline.length ? h('table', { class: 'fp-outline' },
+      h('thead', {}, h('tr', {}, (multi ? ['Subject'] : []).concat(['Section', 'Questions', 'Marks']).map((x) => h('th', {}, x)))),
+      h('tbody', {}, outline.map((r) => h('tr', {}, multi ? h('td', {}, r.subject) : null, h('td', {}, r.name),
+        h('td', {}, `${r.range} (${r.count})`), h('td', {}, String(r.marks))))),
+      h('tfoot', {}, h('tr', {}, multi ? h('td') : null, h('td', {}, 'Total'), h('td', {}, String(outline.reduce((s, r) => s + r.count, 0))),
+        h('td', {}, String(paper.total_marks))))) : null,
+    instr.length ? h('section', { class: 'fp-instr' }, h('h2', {}, 'General instructions'), h('ol', {}, instr.map((x) => h('li', {}, x)))) : null);
+}
