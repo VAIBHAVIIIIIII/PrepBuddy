@@ -19,6 +19,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
 import control  # noqa: E402
 import db  # noqa: E402
+import devices  # noqa: E402
 import engine  # noqa: E402
 import exams as exam_schedule  # noqa: E402
 import figures  # noqa: E402
@@ -78,6 +79,9 @@ def seed(slug, mark, valid_until, exams=("JEE_MAIN",)):
         tpl_row = conn.execute("SELECT id FROM templates LIMIT 1").fetchone()[0]
         exam_schedule.create_exam(conn, f"Exam {mark}", (control.today_ist() + timedelta(days=5)).isoformat(), batch, tpl_row, [ws])
         notify.add_in_app(conn, teacher, f"Note {mark}", f"Body {mark}")
+        # a remembered device (phase 7), named with the mark
+        dev, _secret = devices.create(conn, teacher, "")
+        conn.execute("UPDATE devices SET name = ? WHERE id = ?", (f"Phone {mark}", dev))
         # the first-page template (phase 6) carries the mark too
         printing.save(conn, {"institute_name": f"Print {mark}", "instructions": f"Rule {mark}", "extra_lines": [f"Line {mark}"]})
         batch_id = imports.new_batch(conn, ws, "photos", f"Upload {mark}")

@@ -90,7 +90,7 @@ function shell(...content) {
       u ? h('span', { class: 'who' }, u.name + (u.role === 'admin' ? ' (admin)' : '')) : null,
       u ? h('button', { type: 'button', class: 'notes-btn', onclick: notesDialog, 'aria-label': `Notifications, ${u.unread || 0} unread` },
         'Notifications', u.unread ? h('span', { class: 'count' }, u.unread > 99 ? '99+' : String(u.unread)) : null) : null,
-      u ? h('button', { type: 'button', onclick: passwordDialog }, 'Change password') : null,
+      u ? h('button', { type: 'button', onclick: accountDialog }, 'Account') : null,
       u ? h('button', { type: 'button', onclick: logout }, 'Sign out') : null,
       themeButton())),
     h('main', {}, u ? licenceBanner() : null, content),
@@ -147,11 +147,125 @@ function passwordDialog() {
     ev.preventDefault();
     try {
       await api('POST', '/api/password', { current: cur.value, new: nw.value });
-      dlg.close(); toast('Password changed.');
+      dlg.close(); toast('Password changed. Other devices are signed out.');
     } catch (e) { err.textContent = e.message; }
   } }, field('Current password', cur), field('New password', nw, 'At least 8 characters.'), err,
   h('button', { class: 'btn primary', type: 'submit' }, 'Change password'));
   const dlg = openDialog('Change password', form);
+}
+
+/* ---------- the installable app (phase 7) ---------- */
+const pwa = { prompt: null };
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+if ('serviceWorker' in navigator) {
+  // the service worker keeps only the app's own files (never questions or papers), so it opens fast and installs
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {  // a new version: show it once
+    if (hadController && !reloading) { reloading = true; location.reload(); }
+  });
+  window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => { /* works without it */ }); });
+}
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); pwa.prompt = e; document.querySelectorAll('.install-btn').forEach((b) => { b.hidden = false; }); });
+window.addEventListener('appinstalled', () => { pwa.prompt = null; document.querySelectorAll('.install-btn').forEach((b) => { b.hidden = true; }); });
+
+async function installApp() {
+  if (!pwa.prompt) return;
+  pwa.prompt.prompt();
+  const choice = await pwa.prompt.userChoice.catch(() => null);
+  pwa.prompt = null;
+  document.querySelectorAll('.install-btn').forEach((b) => { b.hidden = true; });
+  if (choice && choice.outcome === 'accepted') toast('Paper Desk is on your home screen.');
+}
+
+function installNode() {
+  if (isStandalone()) return h('p', { class: 'small muted' }, 'You are using the installed app.');
+  if (isIOS()) {
+    return h('p', { class: 'small' }, 'On iPhone or iPad: tap Share, then "Add to Home Screen". Open Paper Desk from the home screen to get reminders.');
+  }
+  return h('div', { class: 'stack', style: 'gap:.3rem' },
+    h('button', { class: 'btn small install-btn', type: 'button', hidden: !pwa.prompt, onclick: installApp }, 'Install the app'),
+    h('p', { class: 'small muted' }, pwa.prompt ? 'Adds Paper Desk to your home screen, like an app.' : 'In Chrome, use the menu and "Install app" or "Add to Home screen".'));
+}
+
+const b64uToBytes = (s) => {
+  const raw = atob((s + '==='.slice((s.length + 3) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+};
+
+// Web push on this device. Needs HTTPS (or localhost), and on iPhone the app installed to the home screen.
+async function pushNode() {
+  const box = h('div', { class: 'stack', style: 'gap:.3rem' });
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  if (!supported) {
+    put(box, h('p', { class: 'small muted' }, isIOS() && !isStandalone()
+      ? 'Install the app to your home screen first; iPhone only sends reminders to installed apps.'
+      : 'This browser cannot show reminders as phone notifications. You still get them here and by e-mail.'));
+    return box;
+  }
+  const key = await api('GET', '/api/push/key').catch(() => ({ enabled: false }));
+  if (!key.enabled) { put(box, h('p', { class: 'small muted' }, 'Phone notifications are not set up on this server yet. Reminders still appear here and by e-mail.')); return box; }
+  const reg = await navigator.serviceWorker.ready;
+  async function paint() {
+    const sub = await reg.pushManager.getSubscription();
+    if (Notification.permission === 'denied') {
+      put(box, h('p', { class: 'small' }, 'Notifications are blocked for Paper Desk. Allow them in the browser\'s site settings, then come back here.'));
+      return;
+    }
+    put(box, sub
+      ? [h('p', { class: 'small' }, 'Reminders come to this device as notifications.'),
+        h('button', { class: 'btn small', type: 'button', onclick: async () => {
+          await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => null);
+          await sub.unsubscribe(); paint();
+        } }, 'Turn off on this device')]
+      : [h('p', { class: 'small muted' }, 'Get exam reminders on this device even when Paper Desk is closed.'),
+        h('button', { class: 'btn small primary', type: 'button', onclick: async () => {
+          try {
+            if (await Notification.requestPermission() !== 'granted') return paint();
+            const made = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(key.public_key) });
+            await api('POST', '/api/push/subscribe', { subscription: made.toJSON() });
+            toast('Notifications are on for this device.');
+          } catch (e) { toast(e.message || 'Notifications could not be turned on.', true); }
+          paint();
+        } }, 'Turn on notifications')]);
+  }
+  await paint();
+  return box;
+}
+
+function deviceList(list, onRevoke) {
+  const when = (t) => new Date(t * 1000).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  if (!list.length) return h('p', { class: 'small muted' }, 'No device is remembered.');
+  return h('ul', { class: 'notes' }, list.map((d) => h('li', {},
+    h('div', { class: 'row spread' }, h('strong', {}, d.name + (d.this_device ? ' (this one)' : '')),
+      h('button', { class: 'btn small', type: 'button', onclick: () => onRevoke(d) }, 'Sign out')),
+    h('div', { class: 'small muted' }, `Last used ${when(d.last_used_at)}, since ${when(d.created_at)}`))));
+}
+
+async function accountDialog() {
+  const devBox = h('div');
+  async function paintDevices() {
+    const res = await attempt(() => api('GET', '/api/my/devices'));
+    if (!res) return;
+    put(devBox, deviceList(res.devices, async (d) => {
+      if (!await attempt(() => api('DELETE', '/api/my/devices/' + d.id))) return;
+      toast(d.this_device ? 'This device will ask for your password when today\'s sign-in ends.' : 'That device is signed out.');
+      paintDevices();
+    }));
+  }
+  const pushBox = h('div', {}, h('p', { class: 'small muted' }, 'Checking\u2026'));
+  openDialog('Account', h('div', { class: 'stack' },
+    h('section', { class: 'stack', style: 'gap:.4rem' }, h('h3', {}, 'App'), installNode()),
+    h('section', { class: 'stack', style: 'gap:.4rem' }, h('h3', {}, 'Reminders on this device'), pushBox),
+    h('section', { class: 'stack', style: 'gap:.4rem' }, h('h3', {}, 'Devices that stay signed in'),
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Devices where you ticked "Keep me signed in". Sign out any you do not recognise; a new password signs out all of them.'),
+      devBox),
+    h('section', { class: 'stack', style: 'gap:.4rem' }, h('h3', {}, 'Password'),
+      h('div', {}, h('button', { class: 'btn small', type: 'button', onclick: passwordDialog }, 'Change password')))));
+  paintDevices();
+  pushNode().then((n) => put(pushBox, n)).catch(() => put(pushBox, h('p', { class: 'small muted' }, 'Notifications are not available here.')));
 }
 
 /* ---------- sign in ---------- */
@@ -163,12 +277,13 @@ function viewLogin() {
     autocapitalize: 'none', spellcheck: 'false', value: saved, placeholder: 'e.g. sunrise' });
   const user = h('input', { type: 'text', autocomplete: 'username', required: true, autocapitalize: 'none' });
   const pass = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const keep = h('input', { type: 'checkbox', checked: isStandalone() });  // the installed app usually stays signed in
   const err = h('div', { class: 'error', role: 'alert' });
   const lockedNote = state.locked ? h('div', { class: 'banner warn', role: 'alert', style: 'margin-bottom:1rem' }, state.locked) : null;
   const form = h('form', { class: 'card login', onsubmit: async (ev) => {
     ev.preventDefault();
     err.textContent = '';
-    const body = { username: user.value, password: pass.value };
+    const body = { username: user.value, password: pass.value, keep: keep.checked };
     if (code) body.institute = code.value.trim().toLowerCase();
     try {
       takeSession(await api('POST', '/api/login', body));
@@ -184,8 +299,10 @@ function viewLogin() {
   h('p', { class: 'muted' }, state.institute ? state.institute.name : 'Use the account your institute admin created for you.'),
   lockedNote,
   code ? field('Institute code', code, 'Your institute admin can tell you this.') : null,
-  field('Username', user), field('Password', pass), err,
-  h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
+  field('Username', user), field('Password', pass),
+  h('label', { class: 'check', style: 'margin:.2rem 0 .8rem' }, keep, ' Keep me signed in on this device'),
+  h('p', { class: 'hint', style: 'margin-top:-.5rem' }, 'Only on your own phone or computer. You stay signed in for up to 60 days of not using it.'),
+  err, h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
   mount(shell(form));
   (code && !code.value ? code : user).focus();
 }
@@ -198,7 +315,7 @@ async function render() {
     if (parts[0] === 'paper') return await viewPaper(Number(parts[1]));
     if (parts[0] === 'exam' && state.user.role === 'admin') return await viewPaper(null, Number(parts[1]));
     if (state.user.role === 'admin') return await viewAdmin(parts[0] === 'admin' ? parts[1] || 'workspaces' : 'workspaces', parts[2]);
-    if (parts[0] === 'ws') return await viewWorkspace(Number(parts[1]), parts[2] || 'bank', parts[3]);
+    if (parts[0] === 'ws') return await viewWorkspace(Number(parts[1]), parts[2] || 'home', parts[3]);
     return viewHome();
   } catch (e) {
     if (e.code === 'locked') { state.user = null; state.locked = e.message; return viewLogin(); }
@@ -234,16 +351,13 @@ async function viewHome() {
     myExamsCard(mine.sections),
     h('h1', { style: 'margin-top:1.2rem' }, 'Your workspaces'),
     h('p', { class: 'muted' }, 'A workspace is one subject for one batch. Its questions and papers belong to you alone.'),
-    list.length ? h('div', { class: 'card', style: 'margin-top:1rem' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Workspace', 'Questions', 'Fresh', 'Used', 'Set aside', 'Papers', ''].map((t) => h('th', {}, t)))),
-      h('tbody', {}, list.map((w) => h('tr', {},
-        h('td', {}, h('strong', {}, w.subject + ', ' + w.batch)),
-        h('td', {}, w.counts.total),
-        h('td', {}, h('span', { class: 'n fresh' }, w.counts.fresh)),
-        h('td', {}, h('span', { class: 'n used' }, w.counts.used)),
-        h('td', {}, h('span', { class: 'n set_aside' }, w.counts.set_aside)),
-        h('td', {}, w.papers),
-        h('td', {}, h('a', { class: 'btn small', href: '#/ws/' + w.id + '/bank' }, 'Open')))))))
+    list.length ? h('div', { class: 'ws-cards', style: 'margin-top:1rem' }, list.map((w) => h('a', { class: 'card ws-card', href: '#/ws/' + w.id },
+      h('div', { class: 'row spread' }, h('strong', {}, w.subject + ', ' + w.batch), h('span', { class: 'btn small' }, 'Open')),
+      h('div', { class: 'small muted' }, `${w.counts.total} questions, ${w.papers} papers`),
+      h('div', { class: 'row', style: 'gap:.4rem' },
+        h('span', { class: 'n fresh', title: 'Fresh' }, w.counts.fresh), h('span', { class: 'small muted' }, 'fresh'),
+        h('span', { class: 'n used', title: 'Used' }, w.counts.used), h('span', { class: 'small muted' }, 'used'),
+        h('span', { class: 'n set_aside', title: 'Set aside' }, w.counts.set_aside), h('span', { class: 'small muted' }, 'set aside')))))
       : h('div', { class: 'card empty', style: 'margin-top:1rem' }, 'No workspace is assigned to you yet. Ask your admin to assign you a subject and batch.')));
 }
 
@@ -253,7 +367,7 @@ async function viewWorkspace(id, tab, extra) {
   if (!ws) {
     return mount(shell(h('div', { class: 'card' }, h('p', {}, 'That workspace is not assigned to you.'), h('a', { class: 'btn', href: '#/' }, 'Back'))));
   }
-  const tabs = [['bank', 'Questions'], ['add', 'Add questions'], ['library', 'PYQ library'], ['generate', 'Make a paper'], ['papers', 'Papers']];
+  const tabs = [['home', 'Home'], ['bank', 'View bank'], ['add', 'Add questions'], ['library', 'PYQ library'], ['generate', 'Make a paper'], ['papers', 'Papers']];
   const body = h('div');
   mount(shell(
     h('div', { class: 'crumbs' }, h('a', { href: '#/' }, 'Workspaces')),
@@ -262,8 +376,29 @@ async function viewWorkspace(id, tab, extra) {
     h('nav', { class: 'tabs', 'aria-label': 'Workspace sections' }, tabs.map(([key, label]) =>
       h('a', { href: '#/ws/' + id + '/' + key, 'aria-current': key === tab || (tab === 'review' && key === 'add') ? 'page' : null }, label))),
     body));
-  const views = { bank: tabBank, add: tabAdd, review: tabReview, library: tabLibrary, generate: tabGenerate, papers: tabPapers };
-  await (views[tab] || tabBank)(ws, body, extra);
+  const views = { home: tabHome, bank: tabBank, add: tabAdd, review: tabReview, library: tabLibrary, generate: tabGenerate, papers: tabPapers };
+  await (views[tab] || tabHome)(ws, body, extra);
+}
+
+// The workspace's home: its exams, the latest reminders and the main actions. The bank itself loads only on "View bank".
+async function tabHome(ws, body) {
+  const [mine, notes] = await Promise.all([api('GET', '/api/my/exams').catch(() => ({ sections: [] })),
+    api('GET', '/api/notifications').catch(() => ({ items: [] }))]);
+  const sections = mine.sections.filter((s) => s.workspace_id === ws.id);
+  const when = (t) => new Date(t * 1000).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+  const recent = notes.items.slice(0, 4);
+  body.append(h('div', { class: 'ws-home' },
+    h('div', { class: 'action-grid' },
+      h('a', { class: 'action primary', href: `#/ws/${ws.id}/generate` }, h('strong', {}, 'Make paper'), h('span', {}, `${ws.counts.fresh} fresh questions`)),
+      h('a', { class: 'action', href: `#/ws/${ws.id}/add` }, h('strong', {}, 'Add questions'), h('span', {}, 'Camera, PDF, Word or typed')),
+      h('a', { class: 'action', href: `#/ws/${ws.id}/bank` }, h('strong', {}, 'View bank'), h('span', {}, `${ws.counts.total} questions`)),
+      h('a', { class: 'action', href: `#/ws/${ws.id}/papers` }, h('strong', {}, 'Papers'), h('span', {}, `${ws.papers} made`))),
+    myExamsCard(sections) || h('div', { class: 'card stack', style: 'margin-top:1rem' }, h('h2', {}, 'Your exams'),
+      h('p', { class: 'muted small', style: 'margin:0' }, 'No exam needs a paper from this workspace right now.')),
+    h('div', { class: 'card stack', style: 'margin-top:1rem' },
+      h('div', { class: 'row spread' }, h('h2', {}, 'Reminders'), h('button', { class: 'btn small', type: 'button', onclick: notesDialog }, 'See all')),
+      recent.length ? h('ul', { class: 'notes' }, recent.map((n) => h('li', { class: n.read_at ? '' : 'unread' },
+        h('strong', {}, n.title), h('span', { class: 'small muted' }, when(n.created_at))))) : h('p', { class: 'muted small', style: 'margin:0' }, 'No reminders.'))));
 }
 
 function statCell(t) {
@@ -281,12 +416,14 @@ async function tabBank(ws, body) {
   let offset = 0;
   let lastGroup = null; // the paragraph card that the next paragraph question joins
 
+  let asked = 0;  // a newer filter wins over an older answer that arrives late
   async function load(reset) {
-    if (reset) { offset = 0; lastGroup = null; list.replaceChildren(); }
-    const qs = new URLSearchParams({ limit: 30, offset });
+    const mineNo = ++asked;
+    const qs = new URLSearchParams({ limit: 30, offset: reset ? 0 : offset });
     Object.entries(filters).forEach(([k, v]) => { if (v) qs.set(k, v); });
     const data = await attempt(() => api('GET', `/api/ws/${ws.id}/questions?${qs}`));
-    if (!data) return;
+    if (!data || mineNo !== asked) return;
+    if (reset) { offset = 0; lastGroup = null; list.replaceChildren(); }
     const rows = [];
     data.questions.forEach((q) => {
       const card = questionCard(ws, q, () => load(true));
@@ -1131,7 +1268,7 @@ async function tabReview(ws, body, batchId) {
 }
 
 async function tabGenerate(ws, body, sectionParam) {
-  const [stats, mine] = await Promise.all([api('GET', `/api/ws/${ws.id}/stats`), api('GET', '/api/my/exams').catch(() => ({ sections: [] }))]);
+  const [stats, mine] = await Promise.all([api('GET', `/api/ws/${ws.id}/paper-counts`), api('GET', '/api/my/exams').catch(() => ({ sections: [] }))]);
   const open = mine.sections.filter((s) => s.workspace_id === ws.id && !s.submitted && s.days_left >= 0);
   const lib = stats.library || { available: false, total: 0, topics: {} };
   const useLib = lib.available && lib.total > 0 && state.useLibrary !== false;
@@ -1527,8 +1664,8 @@ async function viewPaper(id, examId) {
     draft ? h('div', { class: 'banner', style: 'margin:.8rem 0' }, 'This is a draft. Replace any question you do not like, then finalize. Questions only count as used once you finalize.') : null,
     h('div', { class: 'row', style: 'margin:1rem 0' },
       draft ? h('button', { class: 'btn primary', type: 'button', onclick: () => finalizeDialog(p) }, 'Finalize paper') : null,
-      h('a', { class: 'btn', href: `/print?${printQuery}&key=0`, target: '_blank', rel: 'noopener' }, 'Print question paper'),
-      h('a', { class: 'btn', href: `/print?${printQuery}&key=1`, target: '_blank', rel: 'noopener' }, 'Print with answer key'),
+      h('a', { class: 'btn print-only-wide', href: `/print?${printQuery}&key=0`, target: '_blank', rel: 'noopener' }, 'Print question paper'),
+      h('a', { class: 'btn print-only-wide', href: `/print?${printQuery}&key=1`, target: '_blank', rel: 'noopener' }, 'Print with answer key'),
       draft ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
         if (!confirm('Discard this draft? Questions you replaced stay set aside.')) return;
         if (await attempt(() => api('DELETE', '/api/papers/' + id))) { toast('Draft discarded.'); location.hash = '#/ws/' + p.workspace_id + '/generate'; }
@@ -1756,13 +1893,35 @@ async function adminPrint(d, body) {
   paint();
 }
 
+// The admin signs out a person's remembered devices (a lost phone, a teacher who left).
+async function devicesDialog(u) {
+  const box = h('div');
+  async function paint() {
+    const res = await attempt(() => api('GET', `/api/admin/users/${u.id}/devices`));
+    if (!res) return;
+    put(box, deviceList(res.devices, async (dv) => {
+      if (await attempt(() => api('DELETE', `/api/admin/users/${u.id}/devices/${dv.id}`))) { toast('Signed out.'); paint(); }
+    }));
+  }
+  openDialog(`Devices of ${u.name}`, h('div', { class: 'stack' },
+    h('p', { class: 'small muted', style: 'margin:0' }, 'Phones and computers where this person ticked "Keep me signed in". Signing one out ends its session at once.'),
+    box,
+    h('div', {}, h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+      if (!confirm(`Sign out every device of ${u.name}?`)) return;
+      if (await attempt(() => api('DELETE', `/api/admin/users/${u.id}/devices`))) { toast('All devices signed out.'); paint(); render(); }
+    } }, 'Sign out all'))));
+  paint();
+}
+
 function adminPeople(d, body) {
   const f = { name: h('input', { type: 'text', required: true }), username: h('input', { type: 'text', required: true, autocomplete: 'off' }), password: h('input', { type: 'password', required: true, autocomplete: 'new-password' }),
     email: h('input', { type: 'email', autocomplete: 'off' }) };
   body.append(h('div', { class: 'card' }, h('table', {},
-    h('thead', {}, h('tr', {}, ['Name', 'Username', 'Role', 'E-mail for reminders', ''].map((x) => h('th', {}, x)))),
+    h('thead', {}, h('tr', {}, ['Name', 'Username', 'Role', 'E-mail for reminders', 'Signed-in devices', ''].map((x) => h('th', {}, x)))),
     h('tbody', {}, d.users.map((u) => h('tr', {}, h('td', {}, u.name), h('td', {}, u.username), h('td', {}, u.role),
       h('td', {}, u.email || h('span', { class: 'muted' }, 'none')),
+      h('td', {}, u.devices ? h('button', { class: 'btn small', type: 'button', onclick: () => devicesDialog(u) }, `${u.devices} device${u.devices === 1 ? '' : 's'}`)
+        : h('span', { class: 'muted' }, 'none')),
       h('td', { class: 'row' },
         h('button', { class: 'btn small', type: 'button', onclick: () => {
           const email = prompt('E-mail address for ' + u.name + ' (used when a reminder cannot be pushed to their phone; leave empty for none):', u.email || '');

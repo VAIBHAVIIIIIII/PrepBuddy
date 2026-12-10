@@ -4,6 +4,7 @@ Run:  python3 server.py            (http://127.0.0.1:8000)
       python3 server.py --host 0.0.0.0 --port 8000   (to share on a network; put HTTPS in front)
 """
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
@@ -19,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 import ai
 import control
+import devices
 import exporter
 import exams as exam_schedule
 import db
@@ -40,7 +42,7 @@ SECURE_COOKIE = os.environ.get("PAPER_DESK_SECURE") == "1"
 # With PAPER_DESK_DOMAIN=prepbuddy.in, https://<code>.prepbuddy.in picks the institute; otherwise the
 # sign-in screen asks for the institute code.
 BASE_DOMAIN = (os.environ.get("PAPER_DESK_DOMAIN") or "").strip().lower().strip(".")
-SESSION_COOKIE, OWNER_COOKIE = "sid", "osid"
+SESSION_COOKIE, OWNER_COOKIE, DEVICE_COOKIE = "sid", "osid", "did"
 
 
 class ApiError(Exception):
@@ -54,6 +56,8 @@ class Ctx:
         self.conn, self.user, self.body, self.query, self.raw = conn, user, body, query, raw
         self.institute = institute  # control.institute(...) of the request, or None
         self.cookie = None  # ("set", value) or ("clear", None)
+        self.device_cookie = None  # the same for the "keep me signed in" cookie
+        self.device_id = None  # the device this request came from, when its cookie checked out
 
 
 class Raw:
@@ -246,14 +250,29 @@ def current_user(conn, token):
     if not token:
         return None
     row = conn.execute(
-        "SELECT u.id, u.username, u.name, u.role, s.created_at FROM sessions s JOIN users u ON u.id = s.user_id "
+        "SELECT u.id, u.username, u.name, u.role, s.created_at, s.device_id FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.token = ?", (token,)).fetchone()
     if not row:
         return None
     if time.time() - row["created_at"] > SESSION_TTL:
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
         return None
-    return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"], "token": token}
+    return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"], "token": token,
+            "device_id": row["device_id"]}
+
+
+def resume_device(conn, device):
+    """No live session, but a remembered device: start a session for it. Returns (user, session token, new secret)."""
+    found = devices.resume(conn, device[1], device[2])
+    if not found:
+        return None, None, None
+    row, new_secret = found
+    token = secrets.token_urlsafe(32)
+    conn.execute("INSERT INTO sessions (token, user_id, created_at, device_id) VALUES (?, ?, ?, ?)",
+                 (token, row["user_id"], time.time(), row["id"]))
+    user = {"id": row["user_id"], "username": row["username"], "name": row["name"], "role": row["role"], "token": token,
+            "device_id": row["id"]}
+    return user, token, new_secret
 
 
 def institute_json(inst):
@@ -294,7 +313,12 @@ def api_login(ctx):
         raise ApiError(401, "Wrong institute code, username or password.")
     token = secrets.token_urlsafe(32)
     ctx.conn.execute("DELETE FROM sessions WHERE created_at < ?", (time.time() - SESSION_TTL,))
-    ctx.conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, row["id"], time.time()))
+    device_id = None
+    if ctx.body.get("keep") is True:  # "keep me signed in": a revocable, rotating device cookie
+        device_id, secret = devices.create(ctx.conn, row["id"], ctx.user_agent)
+        ctx.device_cookie = ("set", f"{ctx.institute['slug']}.{device_id}.{secret}")
+    ctx.conn.execute("INSERT INTO sessions (token, user_id, created_at, device_id) VALUES (?, ?, ?, ?)",
+                     (token, row["id"], time.time(), device_id))
     ctx.cookie = ("set", ctx.institute["slug"] + "." + token)
     return {"user": {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"]},
             "institute": institute_json(ctx.institute), "licence": licence_json(ctx.institute)}
@@ -304,7 +328,10 @@ def api_login(ctx):
 def api_logout(ctx):
     if ctx.user:
         ctx.conn.execute("DELETE FROM sessions WHERE token = ?", (ctx.user["token"],))
+        if ctx.user.get("device_id"):  # signing out forgets this device too
+            devices.revoke(ctx.conn, ctx.user["device_id"])
     ctx.cookie = ("clear", None)
+    ctx.device_cookie = ("clear", None)
     return {"ok": True}
 
 
@@ -318,6 +345,8 @@ def api_change_password(ctx):
         raise ApiError(400, "Use at least 8 characters for the new password.")
     salt, digest = db.hash_password(new)
     ctx.conn.execute("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, digest, row["id"]))
+    devices.revoke_user(ctx.conn, row["id"], keep=ctx.user.get("device_id"))  # every other remembered device
+    ctx.conn.execute("DELETE FROM sessions WHERE user_id = ? AND token != ?", (row["id"], ctx.user["token"]))
     return {"ok": True}
 
 
@@ -353,7 +382,9 @@ def admin_overview(ctx):
     for s in c.execute("SELECT id, name, master_key FROM subjects ORDER BY name"):
         subjects.append({"id": s["id"], "name": s["name"], "master": bool(s["master_key"]), "topics": topic_list(c, s["id"])})
     return {
-        "users": [dict(u) for u in c.execute("SELECT id, username, name, role, email FROM users ORDER BY role, name")],
+        "users": [dict(u) for u in c.execute(
+            "SELECT id, username, name, role, email, (SELECT COUNT(*) FROM devices d WHERE d.user_id = users.id AND d.revoked_at IS NULL "
+            "AND d.last_used_at > ?) AS devices FROM users ORDER BY role, name", (time.time() - devices.DEVICE_TTL,))],
         "batches": [dict(b) for b in c.execute("SELECT id, name FROM batches ORDER BY name")],
         "subjects": subjects,
         "workspaces": [workspace_json(c, w, False) for w in c.execute(WS_SELECT + " ORDER BY b.name, s.name")],
@@ -408,6 +439,7 @@ def admin_reset_password(ctx, uid):
     salt, digest = db.hash_password(password)
     ctx.conn.execute("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, digest, int(uid)))
     ctx.conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(uid),))
+    devices.revoke_user(ctx.conn, int(uid))
     return {"ok": True}
 
 
@@ -616,6 +648,13 @@ def ws_import(ctx, ws):
     ws = own_workspace(ctx, ws)
     return engine.import_csv(ctx.conn, ws, str(ctx.body.get("csv", "")),
                              "pyq" if ctx.body.get("source") == "pyq" else "new", str(ctx.body.get("source_ref") or "")[:200])
+
+
+@route("GET", r"/api/ws/(\d+)/paper-counts", role="teacher")
+def ws_paper_counts(ctx, ws):
+    """What Make a paper needs and nothing more: counts per topic, type, state and level, own bank and library."""
+    ws = own_workspace(ctx, ws)
+    return {"topics": engine.bank_stats(ctx.conn, ws), "library": library_stats(ctx, ws)}
 
 
 @route("GET", r"/api/ws/(\d+)/stats", role="teacher")
@@ -1098,6 +1137,7 @@ def owner_reset_admin(ctx, slug):
         salt, digest = db.hash_password(password)
         conn.execute("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, digest, row["id"]))
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+        devices.revoke_user(conn, row["id"])
         conn.commit()
     finally:
         conn.close()
@@ -1111,7 +1151,35 @@ def owner_reset_admin(ctx, slug):
 CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
        "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com data:; img-src 'self' data: blob:; "
-       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+SHELL_FILES = ("index.html", "app.js", "common.js", "style.css", "icon.svg", "manifest.webmanifest",
+               "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png")
+
+
+def shell_version():
+    digest = hashlib.sha256()
+    for name in SHELL_FILES:
+        try:
+            with open(os.path.join(STATIC_DIR, name), "rb") as fh:
+                digest.update(fh.read())
+        except OSError:
+            pass
+    return digest.hexdigest()[:16]
+
+
+def cookie_headers(cookie, cookie_name=SESSION_COOKIE, device_cookie=None):
+    """Set-Cookie headers. No Domain attribute: the cookies stay on the one host (one institute's subdomain)."""
+    flags = "; Path=/; HttpOnly; SameSite=Lax" + ("; Secure" if SECURE_COOKIE else "")
+    out = []
+    for name, ck, ttl in ((cookie_name, cookie, SESSION_TTL), (DEVICE_COOKIE, device_cookie, devices.DEVICE_TTL)):
+        if ck and ck[0] == "set":
+            out.append(("Set-Cookie", f"{name}={ck[1]}{flags}; Max-Age={ttl}"))
+        elif ck:
+            out.append(("Set-Cookie", f"{name}={flags}; Max-Age=0"))
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1133,16 +1201,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
 
-    def send_json(self, data, status=200, cookie=None, cookie_name=SESSION_COOKIE):
+    def send_json(self, data, status=200, cookie=None, cookie_name=SESSION_COOKIE, device_cookie=None):
         raw = json.dumps(data).encode("utf-8")
-        extra = []
-        if cookie:
-            # No Domain attribute: the cookie stays on the one host (one institute's subdomain).
-            flags = "; Path=/; HttpOnly; SameSite=Lax" + ("; Secure" if SECURE_COOKIE else "")
-            if cookie[0] == "set":
-                extra.append(("Set-Cookie", f"{cookie_name}={cookie[1]}{flags}; Max-Age={SESSION_TTL}"))
-            else:
-                extra.append(("Set-Cookie", f"{cookie_name}={flags}; Max-Age=0"))
+        extra = cookie_headers(cookie, cookie_name, device_cookie)
         self._headers(status, "application/json; charset=utf-8", len(raw), extra)
         self.wfile.write(raw)
 
@@ -1194,9 +1255,14 @@ class Handler(BaseHTTPRequestHandler):
         #    subdomain or the institute code typed on the screen.
         from_host = host_institute(self.headers.get("Host"))
         session = split_session(cookies.get(SESSION_COOKIE))
+        device = devices.split_cookie(cookies.get(DEVICE_COOKIE))
+        if device and from_host is not None and from_host != device[0]:
+            device = None
         slug, token = None, None
         if session and (from_host is None or from_host == session[0]):
             slug, token = session
+        elif device and rt.fn is not api_login:
+            slug = device[0]
         elif rt.fn is api_login:
             slug = from_host or tenancy.clean_slug(body.get("institute"))
         elif from_host:
@@ -1214,7 +1280,9 @@ class Handler(BaseHTTPRequestHandler):
             inst["from_host"] = from_host == slug
         else:
             slug, token = None, None
-        if rt.role is not None and not token:
+        if device and device[0] != slug:
+            device = None
+        if rt.role is not None and not token and not device:
             raise ApiError(401, "Sign in first.")
 
         # 2. The licence, checked here for every request and never in the browser.
@@ -1224,7 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"user": None, "institute": institute_json(inst), "licence": licence_json(inst),
                                        "locked": locked_message(inst), "host_institute": inst["from_host"]})
             if rt.fn is api_logout:
-                return self.send_json({"ok": True}, 200, ("clear", None))
+                return self.send_json({"ok": True}, 200, ("clear", None), device_cookie=("clear", None))
             raise ApiError(402, locked_message(inst), code="locked")
         if state == "read_only" and rt.access == "write":
             raise ApiError(403, f"The subscription ended on {inst['licence']['valid_until']}. Until "
@@ -1239,12 +1307,20 @@ class Handler(BaseHTTPRequestHandler):
                 syllabus.ensure_synced(conn, slug, inst["licence"]["exams"])
                 library.attach(conn)  # the shared PYQ library, read-only
             user = current_user(conn, token) if conn else None
+            new_session = new_secret = None
+            if conn and not user and device and rt.fn is not api_login:  # the session ran out: the device starts a new one
+                user, new_session, new_secret = resume_device(conn, device)
             if rt.role is not None:
                 if not user:
                     raise ApiError(401, "Sign in first.")
                 if rt.role in ("admin", "teacher") and user["role"] != rt.role:
                     raise ApiError(403, "Your account cannot do that.")
             ctx = Ctx(conn, user, body, query, raw_body, inst)
+            ctx.user_agent = self.headers.get("User-Agent", "")
+            if new_session:
+                ctx.cookie = ("set", f"{slug}.{new_session}")
+            if new_secret:
+                ctx.device_cookie = ("set", f"{slug}.{device[1]}.{new_secret}")
             result = rt.fn(ctx, *mt.groups())
             if conn:
                 conn.commit()
@@ -1258,7 +1334,7 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         if rt.usage and slug:
             self.count_usage(slug, rt.usage)
-        self.send_result(result, ctx.cookie)
+        self.send_result(result, ctx.cookie, device_cookie=ctx.device_cookie)
 
     def handle_owner(self, rt, mt, body, query, raw_body, cookies):
         conn = control.connect()
@@ -1317,7 +1393,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "The request body must be a JSON object.")
         return body, raw_body
 
-    def send_result(self, result, cookie, cookie_name=SESSION_COOKIE):
+    def send_result(self, result, cookie, cookie_name=SESSION_COOKIE, device_cookie=None):
         if isinstance(result, Raw):
             self.send_response(200)
             self.send_header("Content-Type", result.ctype)
@@ -1325,10 +1401,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", result.cache)
             self.send_header("Content-Disposition", result.disposition)
+            for k, v in cookie_headers(cookie, cookie_name, device_cookie):  # a picture can start a session too
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(result.data)
             return
-        self.send_json(result, 200, cookie, cookie_name)
+        self.send_json(result, 200, cookie, cookie_name, device_cookie)
 
     def serve_static(self, path):
         if path in ("/", ""):
@@ -1343,6 +1421,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         with open(full, "rb") as fh:
             raw = fh.read()
+        if path == "/sw.js":  # the service worker names its cache after the shell's contents, so a change reaches phones
+            raw = raw.replace(b"__SHELL_VERSION__", shell_version().encode())
         self._headers(200, ctype + ("; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("javascript") else ""),
                       len(raw))
         self.wfile.write(raw)
@@ -1422,6 +1502,51 @@ def my_exams(ctx):
 @route("GET", r"/api/notifications")
 def notifications(ctx):
     return {"unread": notify.unread(ctx.conn, ctx.user["id"]), "items": notify.listing(ctx.conn, ctx.user["id"])}
+
+
+# ----------------------------------------------------------------------------------------------
+# Remembered devices ("keep me signed in", phase 7). Signing a device out works in the read-only week too.
+# ----------------------------------------------------------------------------------------------
+
+@route("GET", r"/api/my/devices", access="read")
+def my_devices(ctx):
+    return {"devices": devices.listing(ctx.conn, ctx.user["id"], ctx.user.get("device_id"))}
+
+
+@route("DELETE", r"/api/my/devices/(\d+)", access="always")
+def my_device_revoke(ctx, did):
+    if not ctx.conn.execute("SELECT 1 FROM devices WHERE id = ? AND user_id = ?", (int(did), ctx.user["id"])).fetchone():
+        raise ApiError(404, "Device not found.")
+    devices.revoke(ctx.conn, int(did))
+    if int(did) == ctx.user.get("device_id"):
+        ctx.device_cookie = ("clear", None)
+    return {"ok": True}
+
+
+def admin_target(ctx, uid):
+    if not ctx.conn.execute("SELECT 1 FROM users WHERE id = ?", (int(uid),)).fetchone():
+        raise ApiError(404, "User not found.")
+    return int(uid)
+
+
+@route("GET", r"/api/admin/users/(\d+)/devices", role="admin")
+def admin_user_devices(ctx, uid):
+    return {"devices": devices.listing(ctx.conn, admin_target(ctx, uid))}
+
+
+@route("DELETE", r"/api/admin/users/(\d+)/devices", role="admin", access="read")
+def admin_revoke_all_devices(ctx, uid):
+    devices.revoke_user(ctx.conn, admin_target(ctx, uid))
+    return {"ok": True}
+
+
+@route("DELETE", r"/api/admin/users/(\d+)/devices/(\d+)", role="admin", access="read")
+def admin_revoke_device(ctx, uid, did):
+    uid = admin_target(ctx, uid)
+    if not ctx.conn.execute("SELECT 1 FROM devices WHERE id = ? AND user_id = ?", (int(did), uid)).fetchone():
+        raise ApiError(404, "Device not found.")
+    devices.revoke(ctx.conn, int(did))
+    return {"ok": True}
 
 
 # ----------------------------------------------------------------------------------------------

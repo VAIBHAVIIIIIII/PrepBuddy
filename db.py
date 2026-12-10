@@ -25,8 +25,22 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    device_id INTEGER  -- set when the session was started by a "keep me signed in" device (phase 7)
 );
+-- Phase 7: "keep me signed in" devices. Only hashes of the rotating secret are stored.
+CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    token_hash TEXT NOT NULL,
+    prev_hash TEXT,
+    rotated_at REAL,
+    created_at REAL NOT NULL,
+    last_used_at REAL NOT NULL,
+    revoked_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices (user_id);
 CREATE TABLE IF NOT EXISTS batches (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE
@@ -425,6 +439,9 @@ def migrate(conn):
                      "SELECT id, paper_id, section_idx, pos, question_id, topic_id, part FROM paper_items_old")
         conn.execute("DROP TABLE paper_items_old")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_paper ON paper_items (paper_id)")
+    # phase 7: sessions started by a remembered device end when the device is signed out
+    if "device_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
+        conn.execute("ALTER TABLE sessions ADD COLUMN device_id INTEGER")
     # phase 6: an exam's own duration for the first page
     if "duration" not in {row["name"] for row in conn.execute("PRAGMA table_info(exams)")}:
         conn.execute("ALTER TABLE exams ADD COLUMN duration TEXT NOT NULL DEFAULT ''")

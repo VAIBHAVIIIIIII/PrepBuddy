@@ -136,6 +136,31 @@ The old files are left in place for you to move somewhere safe. Options: `--slug
   arrives with the PWA in phase 7. The server only sends to the browsers' push services (Google, Mozilla, Apple,
   Microsoft).
 
+## On a phone (the installable app)
+
+- **Install.** Paper Desk is a web app that installs to the home screen.
+  - Android Chrome: Account, then "Install the app", or the browser menu.
+  - iPhone and iPad: Safari, then Share, then "Add to Home Screen".
+  - It needs HTTPS (any address other than localhost).
+- **The service worker** (`static/sw.js`) keeps only the app's own files: the page, script, styles and icons.
+  - It never stores API answers, so questions, papers and names always come from the server.
+  - Its cache is named after a hash of those files, so a new version reaches phones on their next visit.
+- **Keep me signed in.** A tick box on the sign-in screen.
+  - The phone gets a long-lived cookie, valid for up to 60 days without use. When the 12-hour session ends, the
+    cookie starts a new one and is swapped for a new secret.
+  - An old secret used later means the cookie was copied, so that device is signed out.
+  - People see and sign out their devices under Account. The admin sees each person's devices under People and
+    can sign them out.
+  - Signing out forgets the device. A new password signs out every other device.
+- **Reminders as notifications.** Account, then "Turn on notifications". This needs the `VAPID_*` keys on the
+  server. On iPhone, the app must be installed to the home screen first.
+- **Teacher screens.**
+  - A workspace opens on its Home: Make paper, Add questions, View bank, Papers, its exams and the latest reminders.
+  - The bank loads only when "View bank" is opened, a page at a time, with a debounced search.
+  - Make a paper reads a counts-only endpoint (`/api/ws/<id>/paper-counts`).
+  - Printing buttons are hidden on phones; the admin prints on a laptop.
+- **Play Store later.** The app can be wrapped as a Trusted Web Activity or with Capacitor. That is not built yet.
+
 ## Printing
 
 - **Print page** (`/print?paper=<id>` or `/print?exam=<id>` for an assembled exam). Choose:
@@ -304,6 +329,7 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     syllabus/       the master syllabus files and SOURCES.md
     exams.py        exam schedule, sections, submission, assembly, reminders
     printing.py     the first-page template and logo for printed papers
+    devices.py      "keep me signed in": rotating, revocable device cookies
     notify.py       in-app notifications, web push, e-mail fallback
     webpush.py      VAPID and RFC 8291 encryption for web push
     imports.py      uploads: typed or scanned PDF, Word, photos; staging, answer keys, review and save
@@ -311,7 +337,8 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
     figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
-    static/         the screens (index.html, app.js, print.html, print.js, owner.html, owner.js, style.css)
+    static/         the screens (index.html, app.js, print.html, print.js, owner.html, owner.js, style.css),
+                    the app files (manifest.webmanifest, sw.js, icons/)
     tools/          backup_export.py, import_questions.py, migrate_to_institutes.py, library_load.py,
                     send_reminders.py, vapid_keys.py
     docs/           PLAN.md (the build plan) and one note per phase

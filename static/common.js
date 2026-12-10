@@ -25,7 +25,7 @@ const LEVEL = { 1: 'Easy', 2: 'Medium', 3: 'Hard' };
 const STATUS = { fresh: 'Fresh', used: 'Used', set_aside: 'Set aside' };
 
 async function api(method, url, body) {
-  const opts = { method, credentials: 'same-origin', headers: {} };
+  const opts = { method, credentials: 'same-origin', headers: {}, cache: 'no-store' };  // data is always fresh
   if (method !== 'GET') {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body === undefined ? {} : body);
