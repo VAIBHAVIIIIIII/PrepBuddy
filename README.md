@@ -1,7 +1,7 @@
-# Paper Desk
+# Qrafted
 
 A web app for a JEE coaching institute. Each subject teacher keeps a private question bank for their
-batch, picks topics and a paper format, and Paper Desk builds a balanced paper that avoids repeating
+batch, picks topics and a paper format, and Qrafted builds a balanced paper that avoids repeating
 questions. Phase 1: workspaces and logins, question bank, paper formats, generator with the no-repeat
 rule, replace-a-question, print/PDF export. Phase 2: add questions from a PDF or a photo, read by Gemini
 and reviewed by the teacher before they enter the bank.
@@ -30,7 +30,7 @@ offline lab, download KaTeX into `static/vendor/` and change the links in `index
 
 ## Institutes, licences and the owner
 
-Paper Desk is hosted for many coaching institutes. Each institute's data lives in its own files and nothing
+Qrafted is hosted for many coaching institutes. Each institute's data lives in its own files and nothing
 else ever opens them:
 
     data/control.db                          institutes, licences, exam entitlements, owner accounts, usage counters
@@ -168,7 +168,7 @@ Advanced patterns became this one; "JEE Advanced with paragraphs and matching" s
 
 ## On a phone (the installable app)
 
-- **Install.** Paper Desk is a web app that installs to the home screen.
+- **Install.** Qrafted is a web app that installs to the home screen.
   - Android Chrome: Account, then "Install the app", or the browser menu.
   - iPhone and iPad: Safari, then Share, then "Add to Home Screen".
   - It needs HTTPS (any address other than localhost).
