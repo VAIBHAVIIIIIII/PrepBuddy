@@ -17,44 +17,61 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import ai
+import control
+import exporter
 import db
 import engine
 import figures
 import imports
+import tenancy
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 SESSION_TTL = 12 * 3600
 MAX_BODY = 8 * 1024 * 1024
 RAW_MAX = imports.MAX_PDF_BYTES  # largest file upload (a PDF)
 SECURE_COOKIE = os.environ.get("PAPER_DESK_SECURE") == "1"
+# With PAPER_DESK_DOMAIN=prepbuddy.in, https://<code>.prepbuddy.in picks the institute; otherwise the
+# sign-in screen asks for the institute code.
+BASE_DOMAIN = (os.environ.get("PAPER_DESK_DOMAIN") or "").strip().lower().strip(".")
+SESSION_COOKIE, OWNER_COOKIE = "sid", "osid"
 
 
 class ApiError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         super().__init__(message)
-        self.status, self.message = status, message
+        self.status, self.message, self.code = status, message, code
 
 
 class Ctx:
-    def __init__(self, conn, user, body, query, raw=b""):
+    def __init__(self, conn, user, body, query, raw=b"", institute=None):
         self.conn, self.user, self.body, self.query, self.raw = conn, user, body, query, raw
-        self.cookie = None  # ("set", token) or ("clear", None)
+        self.institute = institute  # control.institute(...) of the request, or None
+        self.cookie = None  # ("set", value) or ("clear", None)
 
 
 class Raw:
-    """A file sent back as it is (an uploaded page or a figure)."""
-    def __init__(self, ctype, data, cache="private, no-store"):
-        self.ctype, self.data, self.cache = ctype, data, cache
+    """A file sent back as it is (an uploaded page, a figure or an export)."""
+    def __init__(self, ctype, data, cache="private, no-store", disposition="inline"):
+        self.ctype, self.data, self.cache, self.disposition = ctype, data, cache, disposition
 
 
 ROUTES = []
 
 
-def route(method, pattern, role="any", raw=False):
-    """role: None = public, 'any' = signed in, 'admin' or 'teacher' = that role only.
-    raw=True: the request body is a file (bytes), not JSON."""
+class Route:
+    def __init__(self, method, pattern, role, fn, raw, access, usage):
+        self.method, self.pattern, self.role, self.fn, self.raw = method, re.compile("^" + pattern + "$"), role, fn, raw
+        self.access, self.usage = access, usage
+
+
+def route(method, pattern, role="any", raw=False, access=None, usage=None):
+    """role: None = public, 'any' = signed in, 'admin' or 'teacher' = that role only, 'owner' = platform owner.
+    raw=True: the request body is a file (bytes), not JSON.
+    access: 'read' (allowed while the licence is read-only), 'write' (needs an active licence) or 'always'
+    (sign in and out, own password). Defaults: GET is 'read', everything else 'write'.
+    usage: a counter in control.db to add one to after the request succeeds."""
     def deco(fn):
-        ROUTES.append((method, re.compile("^" + pattern + "$"), role, fn, raw))
+        ROUTES.append(Route(method, pattern, role, fn, raw, access or ("read" if method == "GET" else "write"), usage))
         return fn
     return deco
 
@@ -168,49 +185,92 @@ def validate_spec(spec):
 # Session and account routes
 # ----------------------------------------------------------------------------------------------
 
-def current_user(conn, cookie_header):
-    if not cookie_header:
-        return None
+def read_cookies(header):
     jar = SimpleCookie()
     try:
-        jar.load(cookie_header)
+        jar.load(header or "")
     except Exception:
+        return {}
+    return {k: m.value for k, m in jar.items()}
+
+
+def split_session(value):
+    """The session cookie is "<institute code>.<token>". Returns (slug, token) or None."""
+    slug, _, token = str(value or "").partition(".")
+    if not token or not tenancy.valid_slug(slug):
         return None
-    if "sid" not in jar:
+    return slug, token
+
+
+def host_institute(host):
+    """The institute named by the subdomain, when PAPER_DESK_DOMAIN is set."""
+    if not BASE_DOMAIN or not host:
+        return None
+    name = host.split(":")[0].strip().lower().rstrip(".")
+    if not name.endswith("." + BASE_DOMAIN):
+        return None
+    return tenancy.clean_slug(name[: -len(BASE_DOMAIN) - 1])
+
+
+def current_user(conn, token):
+    if not token:
         return None
     row = conn.execute(
         "SELECT u.id, u.username, u.name, u.role, s.created_at FROM sessions s JOIN users u ON u.id = s.user_id "
-        "WHERE s.token = ?", (jar["sid"].value,)).fetchone()
+        "WHERE s.token = ?", (token,)).fetchone()
     if not row:
         return None
     if time.time() - row["created_at"] > SESSION_TTL:
-        conn.execute("DELETE FROM sessions WHERE token = ?", (jar["sid"].value,))
+        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
         return None
-    return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"],
-            "token": jar["sid"].value}
+    return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"], "token": token}
 
 
-@route("GET", r"/api/me", role=None)
+def institute_json(inst):
+    return {"slug": inst["slug"], "name": inst["name"]} if inst else None
+
+
+def licence_json(inst):
+    """What the screens may know about the subscription (for the banner and the read-only notice)."""
+    if not inst:
+        return None
+    lic = inst["licence"]
+    return {k: lic[k] for k in ("state", "plan", "exams", "valid_until", "read_only_until", "delete_after",
+                                "days_left", "renewal_banner")}
+
+
+def locked_message(inst):
+    lic = inst["licence"]
+    if lic["suspended"]:
+        return f"The subscription of {inst['name']} is paused. Please contact the platform owner to renew."
+    return (f"The subscription of {inst['name']} ended on {lic['valid_until']}. Your data is kept until "
+            f"{lic['delete_after']}. Please renew to sign in again.")
+
+
+@route("GET", r"/api/me", role=None, access="always")
 def api_me(ctx):
     u = ctx.user
-    return {"user": {k: u[k] for k in ("id", "username", "name", "role")} if u else None}
+    return {"user": {k: u[k] for k in ("id", "username", "name", "role")} if u else None,
+            "institute": institute_json(ctx.institute), "licence": licence_json(ctx.institute) if u else None,
+            "host_institute": bool(ctx.institute and ctx.institute.get("from_host"))}
 
 
-@route("POST", r"/api/login", role=None)
+@route("POST", r"/api/login", role=None, access="always", usage="logins")
 def api_login(ctx):
     username, password = str(ctx.body.get("username", "")).strip(), str(ctx.body.get("password", ""))
-    row = ctx.conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+    row = ctx.conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone() if ctx.conn else None
     if not row or not db.check_password(password, row["pw_salt"], row["pw_hash"]):
         time.sleep(0.4)
-        raise ApiError(401, "Wrong username or password.")
+        raise ApiError(401, "Wrong institute code, username or password.")
     token = secrets.token_urlsafe(32)
     ctx.conn.execute("DELETE FROM sessions WHERE created_at < ?", (time.time() - SESSION_TTL,))
     ctx.conn.execute("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)", (token, row["id"], time.time()))
-    ctx.cookie = ("set", token)
-    return {"user": {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"]}}
+    ctx.cookie = ("set", ctx.institute["slug"] + "." + token)
+    return {"user": {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"]},
+            "institute": institute_json(ctx.institute), "licence": licence_json(ctx.institute)}
 
 
-@route("POST", r"/api/logout", role=None)
+@route("POST", r"/api/logout", role=None, access="always")
 def api_logout(ctx):
     if ctx.user:
         ctx.conn.execute("DELETE FROM sessions WHERE token = ?", (ctx.user["token"],))
@@ -218,7 +278,7 @@ def api_logout(ctx):
     return {"ok": True}
 
 
-@route("POST", r"/api/password")
+@route("POST", r"/api/password", access="always")
 def api_change_password(ctx):
     row = ctx.conn.execute("SELECT * FROM users WHERE id = ?", (ctx.user["id"],)).fetchone()
     if not db.check_password(str(ctx.body.get("current", "")), row["pw_salt"], row["pw_hash"]):
@@ -433,7 +493,7 @@ def ws_questions(ctx, ws):
     return {"total": total, "questions": [question_json(r) for r in rows]}
 
 
-@route("POST", r"/api/ws/(\d+)/questions", role="teacher")
+@route("POST", r"/api/ws/(\d+)/questions", role="teacher", usage="questions_added")
 def ws_add_question(ctx, ws):
     ws = own_workspace(ctx, ws)
     return {"id": engine.add_question(ctx.conn, ws, ctx.body)}
@@ -489,6 +549,16 @@ def ws_stats(ctx, ws):
             "untagged": untagged, "ai": {"enabled": ai.enabled(), "model": ai.model_name()}}
 
 
+@route("GET", r"/api/ws/(\d+)/export", role="teacher")
+def ws_export(ctx, ws):
+    """The teacher's own questions as a zip (JSON, CSV and figures). Allowed while the licence is read-only."""
+    ws = own_workspace(ctx, ws)
+    row = ctx.conn.execute("SELECT s.name AS subject, b.name AS batch FROM workspaces w JOIN subjects s ON s.id = w.subject_id "
+                           "JOIN batches b ON b.id = w.batch_id WHERE w.id = ?", (ws,)).fetchone()
+    name = re.sub(r"[^A-Za-z0-9]+", "_", f"questions_{row['subject']}_{row['batch']}").strip("_") + ".zip"
+    return Raw("application/zip", exporter.workspace_zip(ctx.conn, ws), disposition=f'attachment; filename="{name}"')
+
+
 @route("POST", r"/api/ws/(\d+)/tag-difficulty", role="teacher")
 def ws_tag_difficulty(ctx, ws):
     """Tag one batch of the bank's questions with Gemini. The screen repeats this call
@@ -505,7 +575,7 @@ def ws_tag_difficulty(ctx, ws):
 # Teacher routes: papers
 # ----------------------------------------------------------------------------------------------
 
-@route("POST", r"/api/ws/(\d+)/generate", role="teacher")
+@route("POST", r"/api/ws/(\d+)/generate", role="teacher", usage="papers_generated")
 def ws_generate(ctx, ws):
     ws = own_workspace(ctx, ws)
     b = ctx.body
@@ -545,7 +615,7 @@ def paper_replace(ctx, pid):
     return engine.replace_item(ctx.conn, int(pid), int(need(ctx.body, "item_id", "item_id")))
 
 
-@route("POST", r"/api/papers/(\d+)/finalize", role="teacher")
+@route("POST", r"/api/papers/(\d+)/finalize", role="teacher", usage="papers_finalized")
 def paper_finalize(ctx, pid):
     paper_for(ctx, pid, write=True)
     engine.finalize_paper(ctx.conn, int(pid))
@@ -606,7 +676,7 @@ def import_file(ctx, bid):
     return imports.add_image(ctx.conn, bid, data)
 
 
-@route("POST", r"/api/imports/(\d+)/extract", role="teacher")
+@route("POST", r"/api/imports/(\d+)/extract", role="teacher", usage="ai_reads")
 def import_extract(ctx, bid):
     bid = batch_for(ctx, bid)
     try:
@@ -687,6 +757,139 @@ def import_figure(ctx, bid):
 
 
 # ----------------------------------------------------------------------------------------------
+# Platform owner: institutes and licences. These routes use only data/control.db; the only time they open an
+# institute file is to create it or to reset its admin's password. They never read questions or papers.
+# ----------------------------------------------------------------------------------------------
+
+OWNER_SLUG = r"([a-z0-9-]{1,40})"
+
+
+def owner_institute(ctx, slug):
+    inst = control.institute(ctx.conn, slug)
+    if not inst:
+        raise ApiError(404, "No such institute.")
+    return inst
+
+
+def owner_institute_json(inst):
+    return {"slug": inst["slug"], "name": inst["name"], "contact": inst["contact"], "created_at": inst["created_at"],
+            "licence": inst["licence"], "settings": inst["settings"], "usage": inst.get("usage", {})}
+
+
+@route("GET", r"/api/owner/me", role=None)
+def owner_me(ctx):
+    u = ctx.user
+    return {"owner": {k: u[k] for k in ("id", "username", "name")} if u else None,
+            "exams": [{"code": c, "name": control.EXAM_NAMES[c]} for c in control.EXAMS]}
+
+
+@route("POST", r"/api/owner/login", role=None)
+def owner_login(ctx):
+    found = control.owner_login(ctx.conn, str(ctx.body.get("username", "")).strip(), str(ctx.body.get("password", "")))
+    if not found:
+        time.sleep(0.4)
+        raise ApiError(401, "Wrong username or password.")
+    token, owner = found
+    ctx.cookie = ("set", token)
+    return {"owner": owner}
+
+
+@route("POST", r"/api/owner/logout", role=None)
+def owner_logout(ctx):
+    if ctx.user:
+        ctx.conn.execute("DELETE FROM owner_sessions WHERE token = ?", (ctx.user["token"],))
+    ctx.cookie = ("clear", None)
+    return {"ok": True}
+
+
+@route("POST", r"/api/owner/password", role="owner")
+def owner_password(ctx):
+    row = ctx.conn.execute("SELECT * FROM owners WHERE id = ?", (ctx.user["id"],)).fetchone()
+    if not db.check_password(str(ctx.body.get("current", "")), row["pw_salt"], row["pw_hash"]):
+        raise ApiError(400, "The current password is wrong.")
+    new = str(ctx.body.get("new", ""))
+    if len(new) < 10:
+        raise ApiError(400, "Use at least 10 characters for the owner password.")
+    salt, digest = db.hash_password(new)
+    ctx.conn.execute("UPDATE owners SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, digest, row["id"]))
+    ctx.conn.execute("DELETE FROM owner_sessions WHERE owner_id = ? AND token != ?", (row["id"], ctx.user["token"]))
+    return {"ok": True}
+
+
+@route("GET", r"/api/owner/institutes", role="owner")
+def owner_institutes(ctx):
+    return {"institutes": [owner_institute_json(i) for i in control.list_institutes(ctx.conn)], "today": control.today_ist().isoformat()}
+
+
+@route("POST", r"/api/owner/institutes", role="owner")
+def owner_add_institute(ctx):
+    b = ctx.body
+    slug = str(b.get("slug", "")).strip().lower()
+    admin_username = str(b.get("admin_username") or "admin").strip()
+    admin_password = str(b.get("admin_password") or "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,40}", admin_username):
+        raise ApiError(400, "The admin username uses letters, digits, dot, dash or underscore (3 to 40 characters).")
+    if admin_password and len(admin_password) < 8:
+        raise ApiError(400, "Use at least 8 characters for the admin password, or leave it empty to generate one.")
+    if not tenancy.valid_slug(slug):
+        raise ApiError(400, "Institute codes use 2 to 32 lower-case letters, digits or dashes (not www, owner, api...).")
+    if tenancy.exists(slug):
+        raise ApiError(400, "That institute code is taken.")
+    control.add_institute(ctx.conn, slug, b.get("name"), b.get("valid_until"), b.get("exams") or [],
+                          b.get("plan") or "yearly", actor=ctx.user["username"], contact=b.get("contact") or "")
+    password = tenancy.create(slug, admin_username, admin_password or None, str(b.get("admin_name") or "Institute admin")[:80])
+    return {"slug": slug, "admin_username": admin_username, "admin_password": None if admin_password else password}
+
+
+@route("PUT", r"/api/owner/institutes/" + OWNER_SLUG + r"/licence", role="owner")
+def owner_update_licence(ctx, slug):
+    owner_institute(ctx, slug)
+    control.update_licence(ctx.conn, slug, ctx.body, actor=ctx.user["username"])
+    return {"institute": owner_institute_json(owner_institute(ctx, slug))}
+
+
+@route("POST", r"/api/owner/institutes/" + OWNER_SLUG + r"/extend", role="owner")
+def owner_extend(ctx, slug):
+    owner_institute(ctx, slug)
+    days = ctx.body.get("days")
+    if days is None and ctx.body.get("years") is not None:
+        try:
+            days = 365 * int(ctx.body["years"])
+        except (TypeError, ValueError):
+            raise ApiError(400, "Years must be a whole number.")
+    new = control.extend(ctx.conn, slug, days, actor=ctx.user["username"])
+    return {"valid_until": new, "institute": owner_institute_json(owner_institute(ctx, slug))}
+
+
+@route("GET", r"/api/owner/institutes/" + OWNER_SLUG + r"/history", role="owner")
+def owner_history(ctx, slug):
+    owner_institute(ctx, slug)
+    return {"history": control.licence_history(ctx.conn, slug)}
+
+
+@route("POST", r"/api/owner/institutes/" + OWNER_SLUG + r"/admin-password", role="owner")
+def owner_reset_admin(ctx, slug):
+    """Support: set a new password for one of the institute's admin accounts (never a teacher's)."""
+    owner_institute(ctx, slug)
+    username = need(ctx.body, "username", "Admin username")
+    password = str(ctx.body.get("password") or "") or secrets.token_urlsafe(9)
+    if len(password) < 8:
+        raise ApiError(400, "Use at least 8 characters for the password.")
+    conn = tenancy.connect(slug)
+    try:
+        row = conn.execute("SELECT id FROM users WHERE username = ? AND role = 'admin'", (username,)).fetchone()
+        if not row:
+            raise ApiError(404, "That institute has no admin with this username.")
+        salt, digest = db.hash_password(password)
+        conn.execute("UPDATE users SET pw_salt = ?, pw_hash = ? WHERE id = ?", (salt, digest, row["id"]))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"username": username, "password": None if ctx.body.get("password") else password}
+
+
+# ----------------------------------------------------------------------------------------------
 # HTTP plumbing
 # ----------------------------------------------------------------------------------------------
 
@@ -715,15 +918,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
 
-    def send_json(self, data, status=200, cookie=None):
+    def send_json(self, data, status=200, cookie=None, cookie_name=SESSION_COOKIE):
         raw = json.dumps(data).encode("utf-8")
         extra = []
         if cookie:
+            # No Domain attribute: the cookie stays on the one host (one institute's subdomain).
             flags = "; Path=/; HttpOnly; SameSite=Lax" + ("; Secure" if SECURE_COOKIE else "")
             if cookie[0] == "set":
-                extra.append(("Set-Cookie", f"sid={cookie[1]}{flags}; Max-Age={SESSION_TTL}"))
+                extra.append(("Set-Cookie", f"{cookie_name}={cookie[1]}{flags}; Max-Age={SESSION_TTL}"))
             else:
-                extra.append(("Set-Cookie", f"sid={flags}; Max-Age=0"))
+                extra.append(("Set-Cookie", f"{cookie_name}={flags}; Max-Age=0"))
         self._headers(status, "application/json; charset=utf-8", len(raw), extra)
         self.wfile.write(raw)
 
@@ -749,7 +953,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 raise ApiError(405, "Method not allowed.")
         except ApiError as exc:
-            self.send_json({"error": exc.message}, exc.status)
+            self.send_json({"error": exc.message, **({"code": exc.code} if exc.code else {})}, exc.status,
+                           ("clear", None) if exc.code == "locked" else None)
         except engine.EngineError as exc:
             self.send_json({"error": str(exc)}, 400)
         except ai.AiError as exc:
@@ -759,70 +964,161 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "Something went wrong on the server."}, 500)
 
     def handle_api(self, method, path, query):
-        match = None
-        for m, pattern, role, fn, is_raw in ROUTES:
-            if m == method and pattern.match(path):
-                match = (pattern.match(path), role, fn, is_raw)
-                break
-        if not match:
+        rt = next((r for r in ROUTES if r.method == method and r.pattern.match(path)), None)
+        if not rt:
             raise ApiError(404, "Not found.")
-        mt, role, fn, is_raw = match
-        body, raw_body = {}, b""
-        if method != "GET":
-            length = int(self.headers.get("Content-Length") or 0)
-            if is_raw:
-                # A file upload. The custom header cannot be sent by another website's form, so it
-                # protects this route the way the JSON content type protects the others.
-                if self.headers.get("X-Paper-Desk") != "1":
-                    raise ApiError(403, "Upload requests must come from the Paper Desk screens.")
-                if length > RAW_MAX:
-                    raise ApiError(413, "That file is too large (the limit is %d MB)." % (RAW_MAX // 1048576))
-                raw_body = self.rfile.read(length) if length else b""
-            else:
-                if length > MAX_BODY:
-                    raise ApiError(413, "That request is too large.")
-                if "application/json" not in (self.headers.get("Content-Type") or ""):
-                    raise ApiError(415, "Send JSON.")
-                raw = self.rfile.read(length) if length else b""
-                try:
-                    body = json.loads(raw or b"{}")
-                except ValueError:
-                    raise ApiError(400, "The request body is not valid JSON.")
-                if not isinstance(body, dict):
-                    raise ApiError(400, "The request body must be a JSON object.")
-        conn = db.connect()
+        mt = rt.pattern.match(path)
+        body, raw_body = self.read_body(method, rt.raw)
+        cookies = read_cookies(self.headers.get("Cookie"))
+        if path.startswith("/api/owner/"):
+            return self.handle_owner(rt, mt, body, query, raw_body, cookies)
+        if rt.role == "owner":
+            raise ApiError(403, "Your account cannot do that.")
+
+        # 1. Which institute? The session cookie names it; a subdomain must agree with it. Signing in takes the
+        #    subdomain or the institute code typed on the screen.
+        from_host = host_institute(self.headers.get("Host"))
+        session = split_session(cookies.get(SESSION_COOKIE))
+        slug, token = None, None
+        if session and (from_host is None or from_host == session[0]):
+            slug, token = session
+        elif rt.fn is api_login:
+            slug = from_host or tenancy.clean_slug(body.get("institute"))
+        elif from_host:
+            slug = from_host
+        inst = None
+        if slug:
+            cc = control.connect()
+            try:
+                inst = control.institute(cc, slug)
+            finally:
+                cc.close()
+            if inst and not tenancy.exists(slug):
+                inst = None
+        if inst:
+            inst["from_host"] = from_host == slug
+        else:
+            slug, token = None, None
+        if rt.role is not None and not token:
+            raise ApiError(401, "Sign in first.")
+
+        # 2. The licence, checked here for every request and never in the browser.
+        state = inst["licence"]["state"] if inst else None
+        if state == "locked":
+            if rt.fn is api_me:
+                return self.send_json({"user": None, "institute": institute_json(inst), "licence": licence_json(inst),
+                                       "locked": locked_message(inst), "host_institute": inst["from_host"]})
+            if rt.fn is api_logout:
+                return self.send_json({"ok": True}, 200, ("clear", None))
+            raise ApiError(402, locked_message(inst), code="locked")
+        if state == "read_only" and rt.access == "write":
+            raise ApiError(403, f"The subscription ended on {inst['licence']['valid_until']}. Until "
+                                f"{inst['licence']['read_only_until']} you can view and export, but not add or generate. "
+                                "Please renew.", code="read_only")
+
+        # 3. Only this institute's file is opened, and its folder is the only one figures and uploads can use.
+        conn = tenancy.connect(slug) if slug else None
+        active = tenancy.activate(slug)
         try:
-            user = current_user(conn, self.headers.get("Cookie"))
-            if role is not None:
+            user = current_user(conn, token) if conn else None
+            if rt.role is not None:
                 if not user:
                     raise ApiError(401, "Sign in first.")
-                if role in ("admin", "teacher") and user["role"] != role:
+                if rt.role in ("admin", "teacher") and user["role"] != rt.role:
                     raise ApiError(403, "Your account cannot do that.")
-            ctx = Ctx(conn, user, body, query, raw_body)
-            result = fn(ctx, *mt.groups())
+            ctx = Ctx(conn, user, body, query, raw_body, inst)
+            result = rt.fn(ctx, *mt.groups())
+            if conn:
+                conn.commit()
+        except BaseException:
+            if conn:
+                conn.rollback()
+            raise
+        finally:
+            tenancy.deactivate(active)
+            if conn:
+                conn.close()
+        if rt.usage and slug:
+            self.count_usage(slug, rt.usage)
+        self.send_result(result, ctx.cookie)
+
+    def handle_owner(self, rt, mt, body, query, raw_body, cookies):
+        conn = control.connect()
+        try:
+            owner = control.owner_from_token(conn, cookies.get(OWNER_COOKIE))
+            if rt.role is not None and (rt.role != "owner" or not owner):
+                raise ApiError(401, "Sign in as the platform owner first.")
+            ctx = Ctx(conn, owner, body, query, raw_body)
+            try:
+                result = rt.fn(ctx, *mt.groups())
+            except (control.ControlError, tenancy.TenancyError) as exc:
+                raise ApiError(400, str(exc))
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
         finally:
             conn.close()
+        self.send_result(result, ctx.cookie, OWNER_COOKIE)
+
+    @staticmethod
+    def count_usage(slug, metric):
+        try:
+            cc = control.connect()
+            try:
+                control.bump(cc, slug, metric)
+                cc.commit()
+            finally:
+                cc.close()
+        except Exception:  # a counter must never fail the request it counts
+            traceback.print_exc()
+
+    def read_body(self, method, is_raw):
+        body, raw_body = {}, b""
+        if method == "GET":
+            return body, raw_body
+        length = int(self.headers.get("Content-Length") or 0)
+        if is_raw:
+            # A file upload. The custom header cannot be sent by another website's form, so it
+            # protects this route the way the JSON content type protects the others.
+            if self.headers.get("X-Paper-Desk") != "1":
+                raise ApiError(403, "Upload requests must come from the Paper Desk screens.")
+            if length > RAW_MAX:
+                raise ApiError(413, "That file is too large (the limit is %d MB)." % (RAW_MAX // 1048576))
+            return body, self.rfile.read(length) if length else b""
+        if length > MAX_BODY:
+            raise ApiError(413, "That request is too large.")
+        if "application/json" not in (self.headers.get("Content-Type") or ""):
+            raise ApiError(415, "Send JSON.")
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            raise ApiError(400, "The request body is not valid JSON.")
+        if not isinstance(body, dict):
+            raise ApiError(400, "The request body must be a JSON object.")
+        return body, raw_body
+
+    def send_result(self, result, cookie, cookie_name=SESSION_COOKIE):
         if isinstance(result, Raw):
             self.send_response(200)
             self.send_header("Content-Type", result.ctype)
             self.send_header("Content-Length", str(len(result.data)))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", result.cache)
-            self.send_header("Content-Disposition", "inline")
+            self.send_header("Content-Disposition", result.disposition)
             self.end_headers()
             self.wfile.write(result.data)
             return
-        self.send_json(result, 200, ctx.cookie)
+        self.send_json(result, 200, cookie, cookie_name)
 
     def serve_static(self, path):
         if path in ("/", ""):
             path = "/index.html"
         elif path == "/print":
             path = "/print.html"
+        elif path == "/owner":
+            path = "/owner.html"
         full = os.path.normpath(os.path.join(STATIC_DIR, path.lstrip("/")))
         if not full.startswith(STATIC_DIR + os.sep) or not os.path.isfile(full):
             raise ApiError(404, "Page not found.")
@@ -834,23 +1130,47 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
+def prepare_data():
+    """Create control.db and the first owner account, and bring every institute's file up to date.
+    Returns the new owner password when one was created."""
+    cc = control.connect()
+    control.init(cc)
+    password = control.ensure_owner(cc)
+    slugs = [r["slug"] for r in cc.execute("SELECT slug FROM institutes")]
+    cc.close()
+    for slug in slugs:
+        if not tenancy.exists(slug):
+            print(f"Warning: institute {slug} has a licence but no database file.")
+            continue
+        conn = tenancy.connect(slug)
+        active = tenancy.activate(slug)
+        try:
+            db.init_db(conn, create_admin=False)
+            imports.purge_old(conn)  # drop upload files older than 30 days
+            figures.purge_orphans(conn)  # and figures nothing refers to any more
+            conn.commit()
+        finally:
+            tenancy.deactivate(active)
+            conn.close()
+    legacy = os.path.join(tenancy.data_dir(), "paper_desk.db")
+    if os.path.isfile(legacy) and "demo" not in slugs:
+        print("Found the old single-institute database " + legacy + ".")
+        print("Move it into the institute 'demo' with:  python3 tools/migrate_to_institutes.py")
+    return password
+
+
 def main():
     parser = argparse.ArgumentParser(description="Paper Desk")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
-    conn = db.connect()
-    password = db.init_db(conn)
-    imports.purge_old(conn)  # drop upload files older than 30 days
-    figures.purge_orphans(conn)  # and figures nothing refers to any more
-    conn.commit()
-    conn.close()
+    password = prepare_data()
     if password:
         print("=" * 60)
-        print("First run: created the admin account")
-        print("  username: admin")
+        print("First run: created the platform owner account")
+        print("  username: owner")
         print(f"  password: {password}")
-        print("Sign in and change the password from the account menu.")
+        print(f"Sign in at http://{args.host}:{args.port}/owner and create institutes there.")
         print("=" * 60)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Paper Desk is running at http://{args.host}:{args.port}")

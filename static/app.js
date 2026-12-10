@@ -1,6 +1,17 @@
 'use strict';
 const app = document.getElementById('app');
-const state = { user: null, workspaces: [], templates: [], showAnswers: false };
+const state = { user: null, workspaces: [], templates: [], showAnswers: false,
+  institute: null, licence: null, hostInstitute: false, locked: null };
+const INSTITUTE_KEY = 'paperdesk-institute';
+
+// What /api/me and /api/login say about the institute and its subscription.
+function takeSession(data) {
+  state.user = data.user || null;
+  state.institute = data.institute || null;
+  state.licence = data.licence || null;
+  state.hostInstitute = !!data.host_institute;
+  state.locked = data.locked || null;
+}
 
 /* ---------- small helpers ---------- */
 function toast(message, bad) {
@@ -11,7 +22,7 @@ function toast(message, bad) {
 
 async function attempt(fn) {
   try { return await fn(); } catch (e) {
-    if (e.status === 401) { state.user = null; render(); } else toast(e.message, true);
+    if (e.code === 'locked') { state.user = null; state.locked = e.message; render(); } else if (e.status === 401) { state.user = null; render(); } else toast(e.message, true);
   }
 }
 
@@ -56,18 +67,37 @@ function shell(...content) {
   return [
     h('div', { class: 'top' }, h('div', { class: 'top-in' },
       h('a', { class: 'brand', href: '#/' }, 'Paper Desk'),
+      state.institute && u ? h('span', { class: 'inst' }, state.institute.name) : null,
       u ? h('span', { class: 'who' }, u.name + (u.role === 'admin' ? ' (admin)' : '')) : null,
       u ? h('button', { type: 'button', onclick: passwordDialog }, 'Change password') : null,
       u ? h('button', { type: 'button', onclick: logout }, 'Sign out') : null,
       themeButton())),
-    h('main', {}, content),
+    h('main', {}, u ? licenceBanner() : null, content),
   ];
+}
+
+// The server decides what is allowed; this only tells people why and when.
+function licenceBanner() {
+  const l = state.licence;
+  if (!l) return null;
+  const who = state.user.role === 'admin' ? 'Please renew' : 'Please ask your institute admin to renew';
+  if (l.state === 'read_only') {
+    return h('div', { class: 'banner warn licence', role: 'status' },
+      `The subscription ended on ${l.valid_until}. Until ${l.read_only_until} you can view and export your questions and papers, `
+      + `but not add questions or make papers. ${who}.`);
+  }
+  if (l.renewal_banner) {
+    const when = l.days_left > 1 ? `in ${l.days_left} days` : l.days_left === 1 ? 'tomorrow' : l.days_left === 0 ? 'today' : 'already';
+    return h('div', { class: 'banner licence', role: 'status' },
+      `The subscription ends ${when} (${l.valid_until}). ${who} to keep making papers.`);
+  }
+  return null;
 }
 function mount(...nodes) { app.replaceChildren(...nodes.flat()); window.scrollTo(0, 0); }
 
 async function logout() {
   await attempt(() => api('POST', '/api/logout'));
-  state.user = null;
+  state.user = null; state.licence = null;
   location.hash = '#/';
   render();
 }
@@ -89,23 +119,38 @@ function passwordDialog() {
 
 /* ---------- sign in ---------- */
 function viewLogin() {
-  const user = h('input', { type: 'text', autocomplete: 'username', required: true });
+  let saved = '';
+  try { saved = localStorage.getItem(INSTITUTE_KEY) || ''; } catch (e) { /* storage blocked */ }
+  // On an institute's own address (code.example.com) the server already knows the institute.
+  const code = state.hostInstitute ? null : h('input', { type: 'text', autocomplete: 'organization', required: true,
+    autocapitalize: 'none', spellcheck: 'false', value: saved, placeholder: 'e.g. sunrise' });
+  const user = h('input', { type: 'text', autocomplete: 'username', required: true, autocapitalize: 'none' });
   const pass = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const err = h('div', { class: 'error', role: 'alert' });
+  const lockedNote = state.locked ? h('div', { class: 'banner warn', role: 'alert', style: 'margin-bottom:1rem' }, state.locked) : null;
   const form = h('form', { class: 'card login', onsubmit: async (ev) => {
     ev.preventDefault();
     err.textContent = '';
+    const body = { username: user.value, password: pass.value };
+    if (code) body.institute = code.value.trim().toLowerCase();
     try {
-      state.user = (await api('POST', '/api/login', { username: user.value, password: pass.value })).user;
+      takeSession(await api('POST', '/api/login', body));
+      if (code) { try { localStorage.setItem(INSTITUTE_KEY, body.institute); } catch (e) { /* storage blocked */ } }
       await loadMeta();
       location.hash = '#/';
       render();
-    } catch (e) { err.textContent = e.message; }
-  } }, h('h1', {}, 'Sign in'), h('p', { class: 'muted' }, 'Use the account your admin created for you.'),
+    } catch (e) {
+      if (e.code === 'locked') { state.locked = e.message; return viewLogin(); }
+      err.textContent = e.message;
+    }
+  } }, h('h1', {}, 'Sign in'),
+  h('p', { class: 'muted' }, state.institute ? state.institute.name : 'Use the account your institute admin created for you.'),
+  lockedNote,
+  code ? field('Institute code', code, 'Your institute admin can tell you this.') : null,
   field('Username', user), field('Password', pass), err,
   h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
   mount(shell(form));
-  user.focus();
+  (code && !code.value ? code : user).focus();
 }
 
 /* ---------- router ---------- */
@@ -118,6 +163,7 @@ async function render() {
     if (parts[0] === 'ws') return await viewWorkspace(Number(parts[1]), parts[2] || 'bank', parts[3]);
     return viewHome();
   } catch (e) {
+    if (e.code === 'locked') { state.user = null; state.locked = e.message; return viewLogin(); }
     if (e.status === 401) { state.user = null; return viewLogin(); }
     mount(shell(h('div', { class: 'card' }, h('h2', {}, 'This page could not load'), h('p', {}, e.message),
       h('a', { class: 'btn', href: '#/' }, 'Back to start'))));
@@ -154,7 +200,8 @@ async function viewWorkspace(id, tab, extra) {
   const body = h('div');
   mount(shell(
     h('div', { class: 'crumbs' }, h('a', { href: '#/' }, 'Workspaces')),
-    h('h1', {}, ws.subject + ', ' + ws.batch),
+    h('div', { class: 'row spread' }, h('h1', {}, ws.subject + ', ' + ws.batch),
+      h('a', { class: 'btn small', href: `/api/ws/${id}/export`, download: '', title: 'Download this workspace\'s questions (JSON, CSV and figures)' }, 'Export my questions')),
     h('nav', { class: 'tabs', 'aria-label': 'Workspace sections' }, tabs.map(([key, label]) =>
       h('a', { href: '#/ws/' + id + '/' + key, 'aria-current': key === tab || (tab === 'review' && key === 'add') ? 'page' : null }, label))),
     body));
@@ -1229,7 +1276,7 @@ function formatEditor(tpl) {
 /* ---------- start ---------- */
 (async function boot() {
   try {
-    state.user = (await api('GET', '/api/me')).user;
+    takeSession(await api('GET', '/api/me'));
     if (state.user) await loadMeta();
   } catch (e) { /* show sign-in */ }
   render();

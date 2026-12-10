@@ -1,6 +1,7 @@
 """Load demo data so you can try Paper Desk straight away.
 
-    python3 seed_demo.py
+    python3 seed_demo.py                  # the institute "demo" (created with a one-year licence if missing)
+    python3 seed_demo.py --institute abc  # another institute
 
 Creates batches A and B, Physics / Chemistry / Mathematics with JEE chapter lists, three demo
 teachers (password: demo-pass-1) and a few hundred generated practice questions for the
@@ -8,10 +9,15 @@ Physics and Mathematics workspaces of Batch A. Safe to run twice: it adds nothin
 The questions are generated from formulas so the answers are correct, but they are demo content:
 replace them with your own bank.
 """
+import argparse
+import os
 import random
+from datetime import timedelta
 
+import control
 import db
 import engine
+import tenancy
 
 rng = random.Random(2026)
 
@@ -430,9 +436,28 @@ def fill(conn, ws_id, topic_ids, n_mcq=14, n_num=8, n_multi=5):
     return added + fill_extras(conn, ws_id, topic_ids)
 
 
+def open_institute(slug):
+    """The demo institute's database, created (with a one-year licence for all exams) when it is missing."""
+    cc = control.connect()
+    control.init(cc)
+    if not control.institute(cc, slug):
+        control.add_institute(cc, slug, "Demo institute", (control.today_ist() + timedelta(days=365)).isoformat(),
+                              list(control.EXAMS), actor="seed_demo")
+        cc.commit()
+    cc.close()
+    if not tenancy.exists(slug):
+        password = tenancy.create(slug, "admin", os.environ.get("PAPER_DESK_ADMIN_PASSWORD"))
+        print(f"Institute {slug}: admin account 'admin', password {password}")
+    conn = tenancy.connect(slug)
+    db.init_db(conn, create_admin=False)
+    return conn
+
+
 def main():
-    conn = db.connect()
-    db.init_db(conn)
+    parser = argparse.ArgumentParser(description="Fill an institute with demo teachers and questions.")
+    parser.add_argument("--institute", default="demo", help="institute code (default demo)")
+    args = parser.parse_args()
+    conn = open_institute(args.institute)
     for name in ("Batch A", "Batch B"):
         conn.execute("INSERT OR IGNORE INTO batches (name) VALUES (?)", (name,))
     topic_ids = {}
@@ -455,6 +480,7 @@ def main():
         if batch == "Batch A" and not has:
             print(f"{subject} / {batch}: added {fill(conn, ws, {c: topic_ids[c] for c in CHAPTERS[subject]})} demo questions")
     conn.commit()
+    print(f"Institute code: {args.institute}")
     print("Demo teachers: phys.a, maths.a, phys.b   password: demo-pass-1")
 
 

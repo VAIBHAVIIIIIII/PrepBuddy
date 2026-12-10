@@ -1,0 +1,357 @@
+"""The platform's control database (data/control.db).
+
+It holds only what the platform owner needs: institutes, their licences and exam entitlements, the owner's
+own accounts and sessions, and usage counters. No question, paper or institute user is ever stored here.
+
+Licence rules (all dates are Asia/Kolkata calendar days; `valid_until` is the last fully paid day):
+
+    active      today <= valid_until + grace_full_days
+    read_only   the next `read_only_days` days (default 7): view and export only
+    locked      after that, or whenever the owner suspends the licence. Sign-in shows a renewal message.
+                The data is kept until `delete_after` = end of read-only + `retention_days` (default 90).
+
+A renewal banner shows from 30 days before `valid_until` until the licence is locked.
+"""
+import json
+import os
+import secrets
+import sqlite3
+import time
+from datetime import date, datetime, timedelta, timezone
+
+import db
+import tenancy
+
+EXAMS = ("JEE_MAIN", "JEE_ADV", "MHT_CET", "NEET")
+EXAM_NAMES = {"JEE_MAIN": "JEE Main", "JEE_ADV": "JEE Advanced", "MHT_CET": "MHT CET", "NEET": "NEET"}
+IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving, so a fixed offset is exact
+RENEWAL_NOTICE_DAYS = 30
+DEFAULT_READ_ONLY_DAYS = 7
+DEFAULT_RETENTION_DAYS = int(os.environ.get("PAPER_DESK_RETENTION_DAYS") or 90)
+OWNER_SESSION_TTL = 12 * 3600
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS institutes (
+    id INTEGER PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    contact TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+CREATE TABLE IF NOT EXISTS licences (
+    institute_id INTEGER PRIMARY KEY REFERENCES institutes(id) ON DELETE CASCADE,
+    plan TEXT NOT NULL DEFAULT 'yearly',
+    valid_until TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    grace_full_days INTEGER NOT NULL DEFAULT 0,
+    read_only_days INTEGER NOT NULL DEFAULT 7,
+    retention_days INTEGER NOT NULL DEFAULT 90,
+    updated_at REAL NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+CREATE TABLE IF NOT EXISTS entitlements (
+    institute_id INTEGER NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+    exam TEXT NOT NULL CHECK (exam IN ('JEE_MAIN', 'JEE_ADV', 'MHT_CET', 'NEET')),
+    PRIMARY KEY (institute_id, exam)
+);
+-- Every licence change, with who made it. Payments will add rows here too.
+CREATE TABLE IF NOT EXISTS licence_log (
+    id INTEGER PRIMARY KEY,
+    institute_id INTEGER NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+    at REAL NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS owners (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    pw_salt TEXT NOT NULL,
+    pw_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS owner_sessions (
+    token TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL
+);
+-- Counters per institute per day (IST), e.g. logins, papers_generated, questions_added, ai_calls.
+CREATE TABLE IF NOT EXISTS usage (
+    institute_id INTEGER NOT NULL REFERENCES institutes(id) ON DELETE CASCADE,
+    day TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (institute_id, day, metric)
+);
+"""
+
+
+class ControlError(Exception):
+    pass
+
+
+def path():
+    return os.path.join(tenancy.data_dir(), "control.db")
+
+
+def connect():
+    conn = db.connect(path())
+    return conn
+
+
+def init(conn):
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+
+def today_ist():
+    return datetime.now(IST).date()
+
+
+def _date(value):
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise ControlError("Dates are written as YYYY-MM-DD.")
+
+
+# ----------------------------------------------------------------------------------------------
+# Licence state
+# ----------------------------------------------------------------------------------------------
+
+def licence_state(lic, today=None):
+    """Work out what an institute may do today. `lic` is a licences row (or dict) plus `exams`."""
+    today = today or today_ist()
+    valid_until = _date(lic["valid_until"])
+    full_end = valid_until + timedelta(days=int(lic["grace_full_days"] or 0))
+    read_only_end = full_end + timedelta(days=int(lic["read_only_days"] if lic["read_only_days"] is not None else DEFAULT_READ_ONLY_DAYS))
+    delete_after = read_only_end + timedelta(days=int(lic["retention_days"] if lic["retention_days"] is not None else DEFAULT_RETENTION_DAYS))
+    if lic["status"] == "suspended":
+        state = "locked"
+    elif today <= full_end:
+        state = "active"
+    elif today <= read_only_end:
+        state = "read_only"
+    else:
+        state = "locked"
+    days_left = (valid_until - today).days
+    return {
+        "state": state,
+        "plan": lic["plan"],
+        "exams": list(lic["exams"]) if "exams" in _keys(lic) else [],
+        "valid_until": valid_until.isoformat(),
+        "full_access_until": full_end.isoformat(),
+        "read_only_until": read_only_end.isoformat(),
+        "delete_after": delete_after.isoformat(),
+        "days_left": days_left,
+        "suspended": lic["status"] == "suspended",
+        "renewal_banner": state != "locked" and days_left <= RENEWAL_NOTICE_DAYS,
+    }
+
+
+def _keys(row):
+    return row.keys() if hasattr(row, "keys") else []
+
+
+def institute(conn, slug, today=None):
+    """{id, slug, name, licence: licence_state(...)} or None when there is no such institute."""
+    if not tenancy.valid_slug(slug):
+        return None
+    row = conn.execute(
+        "SELECT i.id, i.slug, i.name, i.contact, i.created_at, l.plan, l.valid_until, l.status, l.grace_full_days, "
+        "l.read_only_days, l.retention_days FROM institutes i JOIN licences l ON l.institute_id = i.id WHERE i.slug = ?",
+        (slug,)).fetchone()
+    if not row:
+        return None
+    lic = dict(row)
+    lic["exams"] = exams_of(conn, row["id"])
+    return {"id": row["id"], "slug": row["slug"], "name": row["name"], "contact": row["contact"],
+            "created_at": row["created_at"], "licence": licence_state(lic, today),
+            "settings": {k: row[k] for k in ("plan", "valid_until", "status", "grace_full_days", "read_only_days", "retention_days")}}
+
+
+def exams_of(conn, institute_id):
+    return [r[0] for r in conn.execute("SELECT exam FROM entitlements WHERE institute_id = ? ORDER BY exam", (institute_id,))]
+
+
+def clean_exams(exams):
+    if isinstance(exams, str):
+        exams = [e for e in exams.replace(" ", "").split(",") if e]
+    if not isinstance(exams, (list, tuple)):
+        raise ControlError("Choose the exams the institute pays for.")
+    out = sorted({str(e).strip().upper() for e in exams})
+    bad = [e for e in out if e not in EXAMS]
+    if bad:
+        raise ControlError("Unknown exam code: " + ", ".join(bad) + ". Use " + ", ".join(EXAMS) + ".")
+    if not out:
+        raise ControlError("Choose at least one exam.")
+    return out
+
+
+def _log(conn, institute_id, actor, action, detail):
+    conn.execute("INSERT INTO licence_log (institute_id, at, actor, action, detail) VALUES (?, ?, ?, ?, ?)",
+                 (institute_id, time.time(), actor, action, json.dumps(detail, sort_keys=True)))
+
+
+def add_institute(conn, slug, name, valid_until, exams, plan="yearly", actor="system", contact=""):
+    """Record a new institute and its licence (the caller creates the database file)."""
+    if not tenancy.valid_slug(slug):
+        raise ControlError("Institute codes use 2 to 32 lower-case letters, digits or dashes, and some words are reserved.")
+    name = str(name or "").strip()
+    if not name:
+        raise ControlError("Give the institute a name.")
+    exams = clean_exams(exams)
+    valid_until = _date(valid_until).isoformat()
+    if conn.execute("SELECT 1 FROM institutes WHERE slug = ?", (slug,)).fetchone():
+        raise ControlError("That institute code is taken.")
+    iid = conn.execute("INSERT INTO institutes (slug, name, contact) VALUES (?, ?, ?)", (slug, name, str(contact or "")[:200])).lastrowid
+    conn.execute("INSERT INTO licences (institute_id, plan, valid_until, read_only_days, retention_days) VALUES (?, ?, ?, ?, ?)",
+                 (iid, str(plan or "yearly")[:40], valid_until, DEFAULT_READ_ONLY_DAYS, DEFAULT_RETENTION_DAYS))
+    conn.executemany("INSERT INTO entitlements (institute_id, exam) VALUES (?, ?)", [(iid, e) for e in exams])
+    _log(conn, iid, actor, "create", {"valid_until": valid_until, "exams": exams, "plan": plan})
+    return iid
+
+
+def _iid(conn, slug):
+    row = conn.execute("SELECT id FROM institutes WHERE slug = ?", (slug,)).fetchone()
+    if not row:
+        raise ControlError("No such institute.")
+    return row["id"]
+
+
+def update_licence(conn, slug, changes, actor="system"):
+    """Change any of plan, valid_until, status, grace_full_days, read_only_days, retention_days, exams, name."""
+    iid = _iid(conn, slug)
+    sets, args, done = [], [], {}
+    for key in ("plan", "valid_until", "status", "grace_full_days", "read_only_days", "retention_days"):
+        if key not in changes or changes[key] is None:
+            continue
+        value = changes[key]
+        if key == "valid_until":
+            value = _date(value).isoformat()
+        elif key == "status":
+            if value not in ("active", "suspended"):
+                raise ControlError("Status is active or suspended.")
+        elif key == "plan":
+            value = str(value).strip()[:40] or "yearly"
+        else:
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                raise ControlError("Day counts are whole numbers.")
+            if not 0 <= value <= 3650:
+                raise ControlError("Day counts must be between 0 and 3650.")
+        sets.append(f"{key} = ?")
+        args.append(value)
+        done[key] = value
+    if sets:
+        conn.execute(f"UPDATE licences SET {', '.join(sets)}, updated_at = ? WHERE institute_id = ?", args + [time.time(), iid])
+    if changes.get("exams") is not None:
+        exams = clean_exams(changes["exams"])
+        conn.execute("DELETE FROM entitlements WHERE institute_id = ?", (iid,))
+        conn.executemany("INSERT INTO entitlements (institute_id, exam) VALUES (?, ?)", [(iid, e) for e in exams])
+        done["exams"] = exams
+    if changes.get("name"):
+        conn.execute("UPDATE institutes SET name = ? WHERE id = ?", (str(changes["name"]).strip()[:120], iid))
+        done["name"] = str(changes["name"]).strip()[:120]
+    if done:
+        _log(conn, iid, actor, "update", done)
+    return done
+
+
+def extend(conn, slug, days, actor="system", today=None):
+    """Add `days` of paid time. Counted from valid_until while the licence has not run out yet, otherwise from
+    today, so a late renewal does not pay for the days the institute was without access."""
+    iid = _iid(conn, slug)
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        raise ControlError("Say how many days to add.")
+    if not 1 <= days <= 3 * 366:
+        raise ControlError("Extend by 1 day to 3 years at a time.")
+    today = today or today_ist()
+    current = _date(conn.execute("SELECT valid_until FROM licences WHERE institute_id = ?", (iid,)).fetchone()[0])
+    start = max(current, today - timedelta(days=1))
+    new = (start + timedelta(days=days)).isoformat()
+    conn.execute("UPDATE licences SET valid_until = ?, status = 'active', updated_at = ? WHERE institute_id = ?",
+                 (new, time.time(), iid))
+    _log(conn, iid, actor, "extend", {"days": days, "from": current.isoformat(), "to": new})
+    return new
+
+
+def list_institutes(conn, today=None, usage_days=30):
+    today = today or today_ist()
+    since = (today - timedelta(days=usage_days - 1)).isoformat()
+    out = []
+    for r in conn.execute("SELECT slug FROM institutes ORDER BY name"):
+        inst = institute(conn, r["slug"], today)
+        inst["usage"] = {m: n for m, n in conn.execute(
+            "SELECT metric, SUM(n) FROM usage WHERE institute_id = ? AND day >= ? GROUP BY metric", (inst["id"], since))}
+        out.append(inst)
+    return out
+
+
+def licence_history(conn, slug, limit=20):
+    iid = _iid(conn, slug)
+    return [{"at": r["at"], "actor": r["actor"], "action": r["action"], "detail": json.loads(r["detail"] or "{}")}
+            for r in conn.execute("SELECT * FROM licence_log WHERE institute_id = ? ORDER BY id DESC LIMIT ?", (iid, limit))]
+
+
+# ----------------------------------------------------------------------------------------------
+# Usage counters
+# ----------------------------------------------------------------------------------------------
+
+def bump(conn, slug, metric, n=1):
+    row = conn.execute("SELECT id FROM institutes WHERE slug = ?", (slug,)).fetchone()
+    if not row:
+        return
+    conn.execute("INSERT INTO usage (institute_id, day, metric, n) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT (institute_id, day, metric) DO UPDATE SET n = n + excluded.n",
+                 (row["id"], today_ist().isoformat(), metric, int(n)))
+
+
+# ----------------------------------------------------------------------------------------------
+# Platform owner accounts
+# ----------------------------------------------------------------------------------------------
+
+def create_owner(conn, username, name, password):
+    salt, digest = db.hash_password(password)
+    try:
+        return conn.execute("INSERT INTO owners (username, name, pw_salt, pw_hash) VALUES (?, ?, ?, ?)",
+                            (username, name, salt, digest)).lastrowid
+    except sqlite3.IntegrityError:
+        raise ControlError("That owner username is taken.")
+
+
+def ensure_owner(conn):
+    """Create the first owner account when there is none. Returns its password once, otherwise None."""
+    if conn.execute("SELECT COUNT(*) FROM owners").fetchone()[0]:
+        return None
+    password = os.environ.get("PAPER_DESK_OWNER_PASSWORD") or secrets.token_urlsafe(12)
+    create_owner(conn, "owner", "Platform owner", password)
+    conn.commit()
+    return password
+
+
+def owner_login(conn, username, password):
+    row = conn.execute("SELECT * FROM owners WHERE username = ?", (username,)).fetchone()
+    if not row or not db.check_password(password, row["pw_salt"], row["pw_hash"]):
+        return None
+    token = secrets.token_urlsafe(32)
+    conn.execute("DELETE FROM owner_sessions WHERE created_at < ?", (time.time() - OWNER_SESSION_TTL,))
+    conn.execute("INSERT INTO owner_sessions (token, owner_id, created_at) VALUES (?, ?, ?)", (token, row["id"], time.time()))
+    return token, {"id": row["id"], "username": row["username"], "name": row["name"], "role": "owner"}
+
+
+def owner_from_token(conn, token):
+    if not token:
+        return None
+    row = conn.execute("SELECT o.id, o.username, o.name, s.created_at FROM owner_sessions s JOIN owners o ON o.id = s.owner_id "
+                       "WHERE s.token = ?", (token,)).fetchone()
+    if not row:
+        return None
+    if time.time() - row["created_at"] > OWNER_SESSION_TTL:
+        conn.execute("DELETE FROM owner_sessions WHERE token = ?", (token,))
+        return None
+    return {"id": row["id"], "username": row["username"], "name": row["name"], "role": "owner", "token": token}

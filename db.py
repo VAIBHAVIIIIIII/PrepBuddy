@@ -281,16 +281,16 @@ def migrate(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_q_passage ON questions (passage_id)")
 
 
-def init_db(conn):
+def init_db(conn, admin_username="admin", admin_password=None, admin_name="Administrator", create_admin=True):
     """Create tables, the starter templates and a first admin account. Returns the admin
-    password if a new admin was created, otherwise None."""
+    password if a new admin was created, otherwise None. create_admin=False only brings the schema up to date."""
     conn.executescript(SCHEMA)
     migrate(conn)
     for name, spec in DEFAULT_TEMPLATES.items():
         conn.execute("INSERT OR IGNORE INTO templates (name, spec) VALUES (?, ?)", (name, json.dumps(spec)))
     new_password = None
-    if conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0:
-        new_password = os.environ.get("PAPER_DESK_ADMIN_PASSWORD") or secrets.token_urlsafe(9)
-        create_user(conn, "admin", "Administrator", new_password, "admin")
+    if create_admin and conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0:
+        new_password = admin_password or os.environ.get("PAPER_DESK_ADMIN_PASSWORD") or secrets.token_urlsafe(9)
+        create_user(conn, admin_username, admin_name, new_password, "admin")
     conn.commit()
     return new_password

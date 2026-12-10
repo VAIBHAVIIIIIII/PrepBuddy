@@ -1,7 +1,7 @@
 """Load a CSV of questions (for example a past-year-paper collection) into one workspace.
 
-    python3 tools/import_questions.py --list
-    python3 tools/import_questions.py --workspace 3 --file pyq_physics.csv --source pyq --ref "JEE Main 2019 to 2024"
+    python3 tools/import_questions.py --institute demo --list
+    python3 tools/import_questions.py --institute demo --workspace 3 --file pyq_physics.csv --source pyq --ref "JEE Main 2019 to 2024"
 
 Columns: topic, type, difficulty, question, option_a..option_d, answer, solution, and optionally source,
 source_ref and figure (a picture's file name, found in a figures folder next to the CSV) per row.
@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import db  # noqa: E402
 import engine  # noqa: E402
+import tenancy  # noqa: E402
 
 
 def main():
@@ -28,9 +29,15 @@ def main():
     parser.add_argument("--ref", default="", help="source note stored with each question")
     parser.add_argument("--figures", help="folder with the pictures named in the CSV's figure column "
                                           "(default: a figures folder next to the CSV file)")
+    parser.add_argument("--institute", help="institute code (data/institutes/<code>); without it, the old single file")
     args = parser.parse_args()
-    conn = db.connect()
-    db.init_db(conn)
+    if args.institute:
+        conn = tenancy.connect(args.institute)
+        tenancy.activate(args.institute)  # figures go into that institute's folder
+        db.init_db(conn, create_admin=False)
+    else:
+        conn = db.connect()
+        db.init_db(conn)
     if args.list:
         for r in conn.execute("""SELECT w.id, s.name AS subject, b.name AS batch, u.username
                                  FROM workspaces w JOIN subjects s ON s.id = w.subject_id

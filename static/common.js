@@ -36,6 +36,7 @@ async function api(method, url, body) {
   if (!res.ok) {
     const err = new Error(data.error || 'Something went wrong.');
     err.status = res.status;
+    err.code = data.code;
     throw err;
   }
   return data;
@@ -51,6 +52,7 @@ async function uploadFile(url, blob) {
   if (!res.ok) {
     const err = new Error(data.error || 'The upload failed.');
     err.status = res.status;
+    err.code = data.code;
     throw err;
   }
   return data;

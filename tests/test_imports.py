@@ -1,3 +1,4 @@
+import importlib.util
 import io
 import os
 import sys
@@ -36,6 +37,9 @@ def fake_rows(topic="Kinematics", n=2, start=0):
     return rows
 
 
+HAS_PYPDF = importlib.util.find_spec("pypdf") is not None
+
+
 class ImportTests(unittest.TestCase):
     def setUp(self):
         self.conn, self.ws, self.topics, _ = make_world(n_per_topic=2)
@@ -50,6 +54,7 @@ class ImportTests(unittest.TestCase):
     def tearDown(self):
         ai.extract_questions = self.real
 
+    @unittest.skipUnless(HAS_PYPDF, "pypdf is not installed (python3 -I hides user-installed packages)")
     def test_pdf_is_split_read_and_reviewed(self):
         b = imports.new_batch(self.conn, self.ws, "pdf", "pyq.pdf", "pyq", "JEE Main 2023")
         info = imports.add_pdf(self.conn, b, blank_pdf(7))
@@ -69,6 +74,7 @@ class ImportTests(unittest.TestCase):
         self.assertTrue(d["items"][1]["has_figure"])
         self.assertIsNotNone(d["items"][0]["topic_id"])
 
+    @unittest.skipUnless(HAS_PYPDF, "pypdf is not installed (python3 -I hides user-installed packages)")
     def test_save_only_reviewed_valid_questions(self):
         b = imports.new_batch(self.conn, self.ws, "pdf", "pyq.pdf", "pyq", "JEE Main 2023")
         imports.add_pdf(self.conn, b, blank_pdf(2))

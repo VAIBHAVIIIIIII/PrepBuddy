@@ -17,6 +17,7 @@ import time
 
 import ai
 import db
+import tenancy
 import engine
 import figures
 
@@ -29,6 +30,9 @@ PURGE_DAYS = 30
 
 
 def upload_root():
+    inst = tenancy.current_dir()  # the running request's institute folder
+    if inst:
+        return os.path.join(inst, "uploads")
     return os.environ.get("PAPER_DESK_UPLOADS") or os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "uploads")
 
 

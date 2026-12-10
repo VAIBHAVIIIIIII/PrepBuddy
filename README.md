@@ -13,18 +13,56 @@ Needs Python 3.9 or newer. The app itself needs no packages. Reading PDFs needs 
     pip install pypdf         # splits a PDF into a few pages per Gemini call
     pip install pillow        # compresses figures (works without it, but stores them as uploaded)
     export GEMINI_API_KEY=... # turns on Gemini: difficulty tags, and reading PDFs and photos
-    python3 seed_demo.py     # optional: demo teachers and a few hundred practice questions
-    python3 server.py        # http://127.0.0.1:8000
+    python3 seed_demo.py     # optional: the institute "demo" with demo teachers and practice questions
+    python3 server.py        # http://127.0.0.1:8000  (owner panel: http://127.0.0.1:8000/owner)
 
 `GEMINI_MODEL` overrides the model (default `gemini-3.5-flash-lite`). Without a key the app works
 as before except that a question has to be given an easy/medium/hard level by hand.
 
-On the first run the server prints the admin password once (username `admin`). To choose it yourself,
-set `PAPER_DESK_ADMIN_PASSWORD` before the first run. Demo teachers `phys.a`, `maths.a`, `phys.b` use the
-password `demo-pass-1`; delete or reset them before real use.
+On the first run the server prints the **platform owner** password once (username `owner`; set
+`PAPER_DESK_OWNER_PASSWORD` before the first run to choose it). The owner creates institutes at `/owner`; each new
+institute gets a first admin account whose password is shown once there. `seed_demo.py` creates the institute
+`demo` itself and prints its admin password (or uses `PAPER_DESK_ADMIN_PASSWORD`). Demo teachers `phys.a`,
+`maths.a`, `phys.b` use the password `demo-pass-1`; delete or reset them before real use.
 
 The page loads KaTeX (formulas) and fonts from public CDNs, so the browser needs internet. For an
 offline lab, download KaTeX into `static/vendor/` and change the links in `index.html` and `print.html`.
+
+## Institutes, licences and the owner
+
+Paper Desk is hosted for many coaching institutes. Each institute's data lives in its own files and nothing
+else ever opens them:
+
+    data/control.db                          institutes, licences, exam entitlements, owner accounts, usage counters
+    data/institutes/<code>/paper_desk.db     that institute's users, banks and papers
+    data/institutes/<code>/figures/          its figures
+    data/institutes/<code>/uploads/          its PDFs and photos waiting for review
+
+`PAPER_DESK_DATA` moves the whole `data/` folder. At sign-in the institute comes from the subdomain when
+`PAPER_DESK_DOMAIN` is set (`sunrise.example.com` is the institute `sunrise`), otherwise from the "Institute code"
+field. The session cookie names the institute, and every request opens only that institute's file.
+
+**Roles.** The platform owner manages institutes and licences and sees licence and usage numbers only, never
+questions or papers. The institute admin manages teachers, workspaces and formats and sees finalized papers.
+A teacher sees only their own workspaces.
+
+**Licence.** Each institute has a plan, a set of exams (`JEE_MAIN`, `JEE_ADV`, `MHT_CET`, `NEET`; all four is the
+full package), a last paid day `valid_until` and a status. The server checks it on every request (dates in
+Asia/Kolkata):
+
+| When | What works |
+|---|---|
+| until `valid_until` + `grace_full_days` (default 0) | everything; a renewal banner shows from 30 days before `valid_until` |
+| the next 7 days | read-only: view, print and export ("Export my questions" on a workspace); no new questions, papers or uploads |
+| after that, or when the owner suspends it | locked: sign-in shows only a renewal message. The data is kept for `retention_days` (default 90) |
+
+The owner extends a licence at `/owner` ("Extend 1 year" counts from `valid_until`, or from today when it has
+already run out) or edits any field. Every change is logged with who made it.
+
+**Moving the old single-institute data.** `python3 tools/migrate_to_institutes.py` copies `data/paper_desk.db`
+(with SQLite's online backup), `data/figures/` and `data/uploads/` into the institute `demo` and gives it a one-year
+licence for all exams. Everyone then signs in with institute code `demo` and their old username and password.
+The old files are left in place for you to move somewhere safe. Options: `--slug`, `--name`, `--valid-until`, `--exams`.
 
 ## How it is organised
 
@@ -84,7 +122,7 @@ Limits to know about:
 A question can carry one picture: a diagram, graph or circuit. In the question form and on each review card there
 is a Figure box with "Take a photo" (opens the camera on a phone) and "Choose an image". Nothing is read from
 the picture. It is shrunk in the browser, then compressed again on the server to a JPEG of at most 1200 px on
-a white background (transparent PNGs do not turn black) and stored in `data/figures/<workspace>/`. Thin
+a white background (transparent PNGs do not turn black) and stored in `data/institutes/<code>/figures/<workspace>/`. Thin
 lines come out very slightly softer than in a PNG. The picture shows on the question card, the draft paper and
 the printed paper, and travels with the question into backups. A question Gemini flagged as needing a figure is
 not pre-selected on the review screen until a picture is attached. A teacher can open only their own
@@ -92,16 +130,16 @@ workspace's figures; an admin can open figures that are on finalized papers.
 
 ## Where the questions live, and backups
 
-The live store is the SQLite database (`data/paper_desk.db`): fast to query, one file, nothing to run.
+The live store is one SQLite database per institute (`data/institutes/<code>/paper_desk.db`): fast to query, one file, nothing to run.
 GitHub is not used as the live store, because question states change with every paper and teachers edit at
 the same time. Use it for backups and for loading past-year papers instead.
 
-- `python3 tools/import_questions.py --list` shows workspace ids. `--workspace 3 --file pyq.csv --source pyq
-  --ref "JEE Main 2019 to 2024"` loads a CSV (the same columns as the web import) into one workspace.
-- `python3 tools/backup_export.py --out backups` writes `questions.json` (single, matrix and paragraph questions) and one CSV per workspace (single and matrix questions; paragraphs live in the JSON). `python3 tools/import_questions.py --workspace 3 --file backups/questions.json` restores a whole workspace including paragraphs. Commit
+- `python3 tools/import_questions.py --institute demo --list` shows workspace ids. `--institute demo --workspace 3 --file
+  pyq.csv --source pyq --ref "JEE Main 2019 to 2024"` loads a CSV (the same columns as the web import) into one workspace.
+- `python3 tools/backup_export.py --institute demo --out backups` writes `questions.json` (single, matrix and paragraph questions) and one CSV per workspace (single and matrix questions; paragraphs live in the JSON). `python3 tools/import_questions.py --workspace 3 --file backups/questions.json` restores a whole workspace including paragraphs. Commit
   that folder (it includes a `figures/` folder) to a **private** repository on a schedule (a cron job or Task Scheduler entry running the
   export, then `git add`, `git commit`, `git push`). CSV columns for matrix questions: `left` and `right`, items separated by `|`.
-- Do not commit the database file or `data/uploads`: they hold password hashes and your unreviewed
+- Do not commit any database file (`data/control.db`, `data/institutes/`) or upload folder: they hold password hashes and your unreviewed
   uploads. `.gitignore` covers both. If `data/paper_desk.db` is already in your repository, remove it
   with `git rm --cached data/paper_desk.db` and change the admin password.
 - For a copy of the database file itself: `python3 tools/backup_export.py --db-copy /safe/place/paper_desk.db`.
@@ -134,20 +172,28 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
 - All changes require a JSON request, which blocks cross-site form posts.
 - Run it behind HTTPS (a reverse proxy such as Caddy or nginx) and set `PAPER_DESK_SECURE=1` so the
   cookie is marked Secure. Bind to `0.0.0.0` only behind that proxy.
-- There is no login rate limit beyond a short delay on wrong passwords.
-- Back up `data/paper_desk.db` regularly. It holds every bank and paper.
+- Each institute's session cookie is `<code>.<token>`, kept on the one host (no Domain attribute). A token is looked
+  up only in its own institute's file, and a cookie whose code disagrees with the subdomain is ignored.
+- The owner panel uses its own cookie and only `data/control.db`. It can create an institute and reset an institute
+  admin's password, and nothing else inside an institute.
+- There is no login rate limit beyond a short delay on wrong passwords (rate limiting comes in phase 8).
+- Back up the whole `data/` folder regularly (`control.db` and every institute's file). Nightly online backups come in phase 8.
 
 ## Files
 
-    server.py       HTTP server and API
+    server.py       HTTP server and API: institute resolution, licence checks, owner routes
+    control.py      the control database: institutes, licences, entitlements, owner accounts, usage
+    tenancy.py      where each institute's files live; which institute the running request belongs to
+    exporter.py     JSON/CSV/figure exports (backups and the teacher's download)
     engine.py       generation, no-repeat cycles, replace and finalize rules
     ai.py           Gemini calls: difficulty tagging and reading PDF pages and photos
     imports.py      uploads: PDF splitting, staging, review and save
     figures.py      pictures attached to questions: checks, JPEG compression, access
     db.py           schema, passwords, default formats
     seed_demo.py    demo data
-    static/         the screens (index.html, app.js, print.html, print.js, style.css)
-    tools/          backup_export.py, import_questions.py
+    static/         the screens (index.html, app.js, print.html, print.js, owner.html, owner.js, style.css)
+    tools/          backup_export.py, import_questions.py, migrate_to_institutes.py
+    docs/           PLAN.md (the build plan) and one note per phase
     tests/          python3 -m unittest discover tests
 
 ## Next

@@ -11,6 +11,7 @@ import os
 import time
 
 import db
+import tenancy
 import engine
 
 MAX_UPLOAD = 6 * 1024 * 1024
@@ -19,6 +20,10 @@ JPEG_QUALITY = 86
 
 
 def figures_root():
+    """The running request's institute folder comes first, so one institute never writes into another's."""
+    inst = tenancy.current_dir()
+    if inst:
+        return os.path.join(inst, "figures")
     return os.environ.get("PAPER_DESK_FIGURES") or os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "figures")
 
 
