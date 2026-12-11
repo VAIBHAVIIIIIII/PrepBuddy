@@ -1,7 +1,7 @@
-"""Restore a backup archive made by tools/backup.py. Stop the server first (systemctl stop paperdesk).
+"""Restore a backup archive made by tools/backup.py. Stop the server first (systemctl stop qrafted).
 
-    python3 tools/restore.py ARCHIVE --data /var/lib/paperdesk            # everything, into an empty data folder
-    python3 tools/restore.py ARCHIVE --data /var/lib/paperdesk --force    # move the current data aside first
+    python3 tools/restore.py ARCHIVE --data /var/lib/qrafted            # everything, into an empty data folder
+    python3 tools/restore.py ARCHIVE --data /var/lib/qrafted --force    # move the current data aside first
     python3 tools/restore.py ARCHIVE --institute sunrise                  # one institute only
 
 The archive is checked first (every file's SHA-256 and SQLite's integrity check); nothing is touched if it fails.
@@ -21,7 +21,7 @@ import tenancy  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("archive")
-    parser.add_argument("--data", help="the data folder (default PAPER_DESK_DATA or ./data)")
+    parser.add_argument("--data", help="the data folder (default QRAFTED_DATA or ./data)")
     parser.add_argument("--institute", help="restore only this institute")
     parser.add_argument("--force", action="store_true", help="move a non-empty data folder aside and restore")
     args = parser.parse_args()
@@ -34,7 +34,7 @@ def main():
     print("Restored", args.institute or "everything", "into", tenancy.data_dir())
     if moved:
         print("The data it replaced was moved to", moved)
-    print("Start the server again: sudo systemctl start paperdesk")
+    print("Start the server again: sudo systemctl start qrafted")
 
 
 if __name__ == "__main__":

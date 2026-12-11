@@ -80,7 +80,7 @@ No new dependencies. The tests use reportlab (already installed) to make a typed
   - export/restore;
   - library shift, solution picture and hiding;
   - older library files;
-  - over HTTP: the draft route (JSON only, own workspace, blocked when read-only), docx upload (needs `X-Paper-Desk`),
+  - over HTTP: the draft route (JSON only, own workspace, blocked when read-only), docx upload (needs `X-Qrafted`),
     and cross-institute access.
 - `tests/test_library.py` now expects library items to be hidden in read-only papers, and library figures to stop
   even for a matching exam.

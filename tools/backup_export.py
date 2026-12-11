@@ -2,7 +2,7 @@
 
     python3 tools/backup_export.py                 # writes ./backups/
     python3 tools/backup_export.py --out /path     # somewhere else
-    python3 tools/backup_export.py --db-copy /safe/place/paper_desk.db   # also copy the database file
+    python3 tools/backup_export.py --db-copy /safe/place/qrafted.db   # also copy the database file
 
 Writes questions.json (everything: single, matrix and paragraph questions, with each question's state), one CSV
 per workspace in the column layout the CSV import accepts (single and matrix questions), and a figures/ folder with the pictures the CSV rows name. A backup is restored with

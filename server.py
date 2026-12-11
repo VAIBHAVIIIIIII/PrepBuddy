@@ -1,4 +1,4 @@
-"""Paper Desk web server. Standard library only.
+"""Qrafted web server. Standard library only.
 
 Run:  python3 server.py            (http://127.0.0.1:8000)
       python3 server.py --host 0.0.0.0 --port 8000   (to share on a network; put HTTPS in front)
@@ -42,10 +42,10 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 SESSION_TTL = 12 * 3600
 MAX_BODY = 8 * 1024 * 1024
 RAW_MAX = imports.MAX_PDF_BYTES  # largest file upload (a PDF)
-SECURE_COOKIE = os.environ.get("PAPER_DESK_SECURE") == "1"
-# With PAPER_DESK_DOMAIN=prepbuddy.in, https://<code>.prepbuddy.in picks the institute; otherwise the
+SECURE_COOKIE = os.environ.get("QRAFTED_SECURE") == "1"
+# With QRAFTED_DOMAIN=prepbuddy.in, https://<code>.prepbuddy.in picks the institute; otherwise the
 # sign-in screen asks for the institute code.
-BASE_DOMAIN = (os.environ.get("PAPER_DESK_DOMAIN") or "").strip().lower().strip(".")
+BASE_DOMAIN = (os.environ.get("QRAFTED_DOMAIN") or "").strip().lower().strip(".")
 SESSION_COOKIE, OWNER_COOKIE, DEVICE_COOKIE = "sid", "osid", "did"
 
 
@@ -261,7 +261,7 @@ def split_session(value):
 
 
 def host_institute(host):
-    """The institute named by the subdomain, when PAPER_DESK_DOMAIN is set."""
+    """The institute named by the subdomain, when QRAFTED_DOMAIN is set."""
     if not BASE_DOMAIN or not host:
         return None
     name = host.split(":")[0].strip().lower().rstrip(".")
@@ -1116,7 +1116,7 @@ def owner_me(ctx):
 @route("GET", r"/api/owner/backup", role="owner")
 def owner_backup(ctx):
     """How the last nightly backup went (never the archives themselves)."""
-    out = os.environ.get("PAPER_DESK_BACKUP_DIR") or os.path.join(os.path.dirname(tenancy.data_dir()), "backups")
+    out = os.environ.get("QRAFTED_BACKUP_DIR") or os.path.join(os.path.dirname(tenancy.data_dir()), "backups")
     last = backups.last_status(out)
     if last:
         last = {k: last.get(k) for k in ("started_at", "finished_at", "ok", "size", "institutes", "copied", "error")}
@@ -1278,7 +1278,7 @@ def cookie_headers(cookie, cookie_name=SESSION_COOKIE, device_cookie=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PaperDesk/1.0"
+    server_version = "Qrafted/1.0"
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
@@ -1481,8 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
         if is_raw:
             # A file upload. The custom header cannot be sent by another website's form, so it
             # protects this route the way the JSON content type protects the others.
-            if self.headers.get("X-Paper-Desk") != "1":
-                raise ApiError(403, "Upload requests must come from the Paper Desk screens.")
+            if self.headers.get("X-Qrafted") != "1":
+                raise ApiError(403, "Upload requests must come from the Qrafted screens.")
             if length > RAW_MAX:
                 raise ApiError(413, "That file is too large (the limit is %d MB)." % (RAW_MAX // 1048576))
             return body, self.rfile.read(length) if length else b""
@@ -1730,7 +1730,7 @@ def push_unsubscribe(ctx):
 
 def reminder_loop(minutes):
     """Every few minutes, send the reminders that are due (they are logged, so nothing goes out twice)."""
-    base = os.environ.get("PAPER_DESK_BASE_URL", "").rstrip("/")
+    base = os.environ.get("QRAFTED_BASE_URL", "").rstrip("/")
     while True:
         try:
             exam_schedule.reminder_pass(base_url=base)
@@ -1765,7 +1765,7 @@ def prepare_data():
         finally:
             tenancy.deactivate(active)
             conn.close()
-    legacy = os.path.join(tenancy.data_dir(), "paper_desk.db")
+    legacy = os.path.join(tenancy.data_dir(), "qrafted.db")
     if os.path.isfile(legacy) and "demo" not in slugs:
         print("Found the old single-institute database " + legacy + ".")
         print("Move it into the institute 'demo' with:  python3 tools/migrate_to_institutes.py")
@@ -1773,7 +1773,7 @@ def prepare_data():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Paper Desk")
+    parser = argparse.ArgumentParser(description="Qrafted")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
@@ -1786,10 +1786,10 @@ def main():
         print(f"Sign in at http://{args.host}:{args.port}/owner and create institutes there.")
         print("=" * 60)
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
-    minutes = float(os.environ.get("PAPER_DESK_REMINDER_MINUTES") or 15)
+    minutes = float(os.environ.get("QRAFTED_REMINDER_MINUTES") or 15)
     if minutes > 0:
         threading.Thread(target=reminder_loop, args=(minutes,), daemon=True, name="reminders").start()
-    print(f"Paper Desk is running at http://{args.host}:{args.port}", flush=True)
+    print(f"Qrafted is running at http://{args.host}:{args.port}", flush=True)
 
     def stop(_signum, _frame):  # systemd stops the service with SIGTERM: finish the requests in progress, then exit
         threading.Thread(target=httpd.shutdown, daemon=True).start()

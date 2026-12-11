@@ -24,7 +24,7 @@
   | `GET /api/print/template` | anyone signed in | allowed |
   | `GET /api/print/logo` | anyone signed in | allowed |
   | `PUT /api/admin/print/template` | admin | blocked |
-  | `POST /api/admin/print/logo` | admin; the upload needs `X-Paper-Desk: 1` | blocked |
+  | `POST /api/admin/print/logo` | admin; the upload needs `X-Qrafted: 1` | blocked |
   | `DELETE /api/admin/print/logo` | admin | blocked |
 
   Exams take `duration` on create and change. The logo URL carries the time it was saved, so a new logo shows

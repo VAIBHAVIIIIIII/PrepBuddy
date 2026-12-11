@@ -1,0 +1,35 @@
+# /etc/systemd/system/qrafted-backup.service: one backup run (started by qrafted-backup.timer).
+# A failed run (archive not made, not checked, or not copied off) shows in: systemctl status qrafted-backup
+# and on the owner panel.
+[Unit]
+Description=Qrafted backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=qrafted
+Group=qrafted
+WorkingDirectory=/opt/qrafted
+EnvironmentFile=/etc/qrafted/env
+# rclone (or ssh for rsync) keeps its settings in the qrafted user's home, /var/lib/qrafted
+Environment=HOME=/var/lib/qrafted
+ExecStart=/usr/bin/python3 -s /opt/qrafted/tools/backup.py
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+TimeoutStartSec=3h
+
+ReadWritePaths=/var/lib/qrafted
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native

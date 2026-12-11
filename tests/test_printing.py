@@ -90,7 +90,7 @@ class PrintHttpTests(ServerCase):
         self.assertEqual((status, saved["layout"]), (200, "two"))
         self.assertEqual(admin.json("PUT", "/api/admin/print/template", dict(tpl, layout="sideways"))[0], 400)
         # the logo: an upload needs the upload header, and stays in its own institute
-        self.assertEqual(admin.request("POST", "/api/admin/print/logo", raw=png(), headers={"X-Paper-Desk": "0"})[0], 403)
+        self.assertEqual(admin.request("POST", "/api/admin/print/logo", raw=png(), headers={"X-Qrafted": "0"})[0], 403)
         status, after = admin.json("POST", "/api/admin/print/logo", raw=png())
         self.assertEqual(status, 200, after)
         self.assertEqual(teacher.request("GET", after["logo_url"])[0], 200)

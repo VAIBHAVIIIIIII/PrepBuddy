@@ -2,7 +2,7 @@
 
 Every institute has its own folder:
 
-    data/institutes/<slug>/paper_desk.db     its users, banks, papers (SQLite, WAL)
+    data/institutes/<slug>/qrafted.db     its users, banks, papers (SQLite, WAL)
     data/institutes/<slug>/figures/          pictures attached to its questions
     data/institutes/<slug>/uploads/          PDFs and photos waiting for review
 
@@ -35,7 +35,7 @@ def configure(data_dir):
 
 
 def data_dir():
-    return _data_dir or os.path.abspath(os.environ.get("PAPER_DESK_DATA") or os.path.join(db.BASE_DIR, "data"))
+    return _data_dir or os.path.abspath(os.environ.get("QRAFTED_DATA") or os.path.join(db.BASE_DIR, "data"))
 
 
 def valid_slug(slug):
@@ -55,7 +55,7 @@ def institute_dir(slug):
 
 
 def db_path(slug):
-    return os.path.join(institute_dir(slug), "paper_desk.db")
+    return os.path.join(institute_dir(slug), "qrafted.db")
 
 
 def exists(slug):
@@ -74,10 +74,10 @@ def create(slug, admin_username="admin", admin_password=None, admin_name="Instit
     """Make the folder and database of a new institute with its first admin account. Returns that admin's
     password (generated when none is given)."""
     folder = institute_dir(slug)
-    if os.path.exists(os.path.join(folder, "paper_desk.db")):
+    if os.path.exists(os.path.join(folder, "qrafted.db")):
         raise TenancyError("That institute already exists.")
     os.makedirs(folder, exist_ok=True)
-    conn = db.connect(os.path.join(folder, "paper_desk.db"))
+    conn = db.connect(os.path.join(folder, "qrafted.db"))
     try:
         password = db.init_db(conn, admin_username=admin_username, admin_password=admin_password,
                               admin_name=admin_name)

@@ -12,7 +12,7 @@
       api('GET', '/api/print/template'),
       api('GET', '/api/me')]);
   } catch (e) {
-    root.append(h('p', { style: 'padding:2rem;font-family:sans-serif' }, e.status === 401 ? 'Sign in to Paper Desk first, then open this page again.' : e.message));
+    root.append(h('p', { style: 'padding:2rem;font-family:sans-serif' }, e.status === 401 ? 'Sign in to Qrafted first, then open this page again.' : e.message));
     return;
   }
   document.title = paper.title;

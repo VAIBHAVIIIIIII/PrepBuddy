@@ -352,7 +352,7 @@ def run_reminders(conn, now=None, push_sender=None, smtp=None, base_url=""):
             messages.append((teacher_id, kind,
                              f"Reminder: {first['exam_name']} is {when} ({first['exam_date']})",
                              f"Your {subjects} paper for {first['batch']} is not submitted yet. Make it and finalize it "
-                             "for this exam in Paper Desk.", f"#/ws/{mine[0]['workspace_id']}/generate"))
+                             "for this exam in Qrafted.", f"#/ws/{mine[0]['workspace_id']}/generate"))
         waiting = "; ".join(f"{r['subject']} ({r['teacher']})" for r in rows)
         for admin in admins:
             messages.append((admin, kind + "_summary", f"{first['exam_name']} is {when}: {len(rows)} section"

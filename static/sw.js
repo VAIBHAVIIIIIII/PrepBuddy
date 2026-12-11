@@ -1,5 +1,5 @@
 'use strict';
-// Paper Desk service worker (phase 7).
+// Qrafted service worker (phase 7).
 // It keeps only the static shell (the page, its script, styles and icons) so the app opens fast and installs.
 // It never stores API responses: questions, papers, names and notes always come fresh from the server.
 const VERSION = '__SHELL_VERSION__';  // filled in by the server from the shell files' contents
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   let msg = {};
   try { msg = event.data ? event.data.json() : {}; } catch (e) { msg = { title: event.data && event.data.text() }; }
-  event.waitUntil(self.registration.showNotification(msg.title || 'Paper Desk', {
+  event.waitUntil(self.registration.showNotification(msg.title || 'Qrafted', {
     body: msg.body || '', icon: '/icons/icon-192.png', badge: '/icons/icon-192.png',
     tag: msg.tag || undefined, data: { link: msg.link || '#/' },
   }));

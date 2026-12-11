@@ -1,4 +1,4 @@
-"""Paper Desk engine: question bank rules, balanced paper generation, no-repeat cycles and
+"""Qrafted engine: question bank rules, balanced paper generation, no-repeat cycles and
 the replace-a-question rule.
 
 Question states inside one workspace (one subject for one batch):

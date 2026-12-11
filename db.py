@@ -1,4 +1,4 @@
-"""Database layer for Paper Desk (SQLite, standard library only)."""
+"""Database layer for Qrafted (SQLite, standard library only)."""
 import hashlib
 import hmac
 import json
@@ -11,7 +11,7 @@ import urllib.parse
 import patterns
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("PAPER_DESK_DB", os.path.join(BASE_DIR, "data", "paper_desk.db"))
+DB_PATH = os.environ.get("QRAFTED_DB", os.path.join(BASE_DIR, "data", "qrafted.db"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -461,7 +461,7 @@ def init_db(conn, admin_username="admin", admin_password=None, admin_name="Admin
     patterns.sync(conn)
     new_password = None
     if create_admin and conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0:
-        new_password = admin_password or os.environ.get("PAPER_DESK_ADMIN_PASSWORD") or secrets.token_urlsafe(9)
+        new_password = admin_password or os.environ.get("QRAFTED_ADMIN_PASSWORD") or secrets.token_urlsafe(9)
         create_user(conn, admin_username, admin_name, new_password, "admin")
     conn.commit()
     return new_password

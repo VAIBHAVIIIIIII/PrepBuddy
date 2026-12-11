@@ -24,7 +24,7 @@ def figures_root():
     inst = tenancy.current_dir()
     if inst:
         return os.path.join(inst, "figures")
-    return os.environ.get("PAPER_DESK_FIGURES") or os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "figures")
+    return os.environ.get("QRAFTED_FIGURES") or os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "figures")
 
 
 def capabilities():

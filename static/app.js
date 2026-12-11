@@ -2,7 +2,7 @@
 const app = document.getElementById('app');
 const state = { user: null, workspaces: [], templates: [], showAnswers: false,
   institute: null, licence: null, hostInstitute: false, locked: null };
-const INSTITUTE_KEY = 'paperdesk-institute';
+const INSTITUTE_KEY = 'qrafted-institute';
 
 // What /api/me and /api/login say about the institute and its subscription.
 function takeSession(data) {
@@ -85,7 +85,7 @@ function shell(...content) {
   const u = state.user;
   return [
     h('div', { class: 'top' }, h('div', { class: 'top-in' },
-      h('a', { class: 'brand', href: '#/' }, 'Paper Desk'),
+      h('a', { class: 'brand', href: '#/' }, 'Qrafted'),
       state.institute && u ? h('span', { class: 'inst' }, state.institute.name) : null,
       u ? h('span', { class: 'who' }, u.name + (u.role === 'admin' ? ' (admin)' : '')) : null,
       u ? h('button', { type: 'button', class: 'notes-btn', onclick: notesDialog, 'aria-label': `Notifications, ${u.unread || 0} unread` },
@@ -177,17 +177,17 @@ async function installApp() {
   const choice = await pwa.prompt.userChoice.catch(() => null);
   pwa.prompt = null;
   document.querySelectorAll('.install-btn').forEach((b) => { b.hidden = true; });
-  if (choice && choice.outcome === 'accepted') toast('Paper Desk is on your home screen.');
+  if (choice && choice.outcome === 'accepted') toast('Qrafted is on your home screen.');
 }
 
 function installNode() {
   if (isStandalone()) return h('p', { class: 'small muted' }, 'You are using the installed app.');
   if (isIOS()) {
-    return h('p', { class: 'small' }, 'On iPhone or iPad: tap Share, then "Add to Home Screen". Open Paper Desk from the home screen to get reminders.');
+    return h('p', { class: 'small' }, 'On iPhone or iPad: tap Share, then "Add to Home Screen". Open Qrafted from the home screen to get reminders.');
   }
   return h('div', { class: 'stack', style: 'gap:.3rem' },
     h('button', { class: 'btn small install-btn', type: 'button', hidden: !pwa.prompt, onclick: installApp }, 'Install the app'),
-    h('p', { class: 'small muted' }, pwa.prompt ? 'Adds Paper Desk to your home screen, like an app.' : 'In Chrome, use the menu and "Install app" or "Add to Home screen".'));
+    h('p', { class: 'small muted' }, pwa.prompt ? 'Adds Qrafted to your home screen, like an app.' : 'In Chrome, use the menu and "Install app" or "Add to Home screen".'));
 }
 
 const b64uToBytes = (s) => {
@@ -211,7 +211,7 @@ async function pushNode() {
   async function paint() {
     const sub = await reg.pushManager.getSubscription();
     if (Notification.permission === 'denied') {
-      put(box, h('p', { class: 'small' }, 'Notifications are blocked for Paper Desk. Allow them in the browser\'s site settings, then come back here.'));
+      put(box, h('p', { class: 'small' }, 'Notifications are blocked for Qrafted. Allow them in the browser\'s site settings, then come back here.'));
       return;
     }
     put(box, sub
@@ -220,7 +220,7 @@ async function pushNode() {
           await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => null);
           await sub.unsubscribe(); paint();
         } }, 'Turn off on this device')]
-      : [h('p', { class: 'small muted' }, 'Get exam reminders on this device even when Paper Desk is closed.'),
+      : [h('p', { class: 'small muted' }, 'Get exam reminders on this device even when Qrafted is closed.'),
         h('button', { class: 'btn small primary', type: 'button', onclick: async () => {
           try {
             if (await Notification.requestPermission() !== 'granted') return paint();

@@ -241,7 +241,7 @@ class MigrationTests(unittest.TestCase):
 class ReviewTests(unittest.TestCase):
     def test_matrix_and_paragraph_rows_flow_through_review(self):
         import imports
-        os.environ.setdefault("PAPER_DESK_UPLOADS", tempfile.mkdtemp())
+        os.environ.setdefault("QRAFTED_UPLOADS", tempfile.mkdtemp())
         conn, ws, topics, _ = make_world(n_per_topic=1)
         passage = "A projectile is fired at 45 degrees from the ground. Neglect air resistance."
         rows = [

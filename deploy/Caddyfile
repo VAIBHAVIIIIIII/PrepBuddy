@@ -1,7 +1,7 @@
-# Paper Desk behind Caddy: HTTPS for the main domain and every institute's subdomain (sunrise.example.com).
+# Qrafted behind Caddy: HTTPS for the main domain and every institute's subdomain (sunrise.example.com).
 # install.sh copies this to /etc/caddy/Caddyfile with your e-mail filled in.
 #
-# Certificates are issued "on demand": the first visit to a new subdomain gets one, but only after Paper Desk
+# Certificates are issued "on demand": the first visit to a new subdomain gets one, but only after Qrafted
 # answers yes at /api/internal/tls-check (the main domain, and institutes that exist). Strangers pointing other
 # names at this server get nothing. No DNS-provider plugin is needed; the DNS needs an A record for the domain
 # and a wildcard A record (*.example.com) pointing at this server.
@@ -27,7 +27,7 @@ https:// {
 	encode zstd gzip
 
 	# Caddy sets X-Forwarded-For to the visitor's address (a value sent by the visitor is not trusted);
-	# Paper Desk reads it for rate limits because PAPER_DESK_TRUST_PROXY=1.
+	# Qrafted reads it for rate limits because QRAFTED_TRUST_PROXY=1.
 	reverse_proxy 127.0.0.1:8000
 
 	header {
@@ -35,7 +35,7 @@ https:// {
 		-Server
 	}
 	log {
-		output file /var/log/caddy/paperdesk.log {
+		output file /var/log/caddy/qrafted.log {
 			roll_size 50MiB
 			roll_keep 10
 		}

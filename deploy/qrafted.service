@@ -1,23 +1,23 @@
-# /etc/systemd/system/paperdesk.service (install.sh puts it there)
+# /etc/systemd/system/qrafted.service (install.sh puts it there)
 [Unit]
-Description=Paper Desk
+Description=Qrafted
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=paperdesk
-Group=paperdesk
-WorkingDirectory=/opt/paperdesk
-EnvironmentFile=/etc/paperdesk/env
-ExecStart=/usr/bin/python3 -s /opt/paperdesk/server.py --host 127.0.0.1 --port 8000
+User=qrafted
+Group=qrafted
+WorkingDirectory=/opt/qrafted
+EnvironmentFile=/etc/qrafted/env
+ExecStart=/usr/bin/python3 -s /opt/qrafted/server.py --host 127.0.0.1 --port 8000
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
 UMask=0077
 
 # The program can write only to its data folder; everything else is read-only or hidden.
-ReadWritePaths=/var/lib/paperdesk
+ReadWritePaths=/var/lib/qrafted
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

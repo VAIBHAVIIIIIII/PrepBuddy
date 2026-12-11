@@ -14,5 +14,5 @@ one commit per phase, with tests for every rule. Each phase stops for review.
 | 7 | PWA: manifest, shell-only service worker, install prompt, push (VAPID), long-lived rotating device tokens with revoke; phone-first teacher screens | `devices.py`, `static/sw.js`, `static/manifest.webmanifest` (done) |
 | 8 | Deployment: Caddy with wildcard HTTPS, systemd, `.env`, nightly online backups of every file copied off the machine, per-institute export, rate limiting; Razorpay last | `deploy/`, `backups.py`, `ratelimit.py`, `tools/backup.py`, `tools/restore.py`, `tools/export_institute.py` (done; Razorpay not built, as billing is out of scope) |
 
-Rules kept in every phase: standard library server, HttpOnly cookie sessions, JSON-only writes, `X-Paper-Desk`
+Rules kept in every phase: standard library server, HttpOnly cookie sessions, JSON-only writes, `X-Qrafted`
 header on uploads, CSP, the Gemini key only in `GEMINI_API_KEY`, no database or key in git.

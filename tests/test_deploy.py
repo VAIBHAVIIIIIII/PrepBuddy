@@ -65,7 +65,7 @@ class BackupTests(ServerCase):
         self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")  # holds password hashes: owner-only
         manifest = backups.verify(path)
         self.assertEqual(manifest["institutes"], ["alpha", "beta"])
-        for name in ("control.db", "library.db", "institutes/alpha/paper_desk.db", "institutes/beta/paper_desk.db"):
+        for name in ("control.db", "library.db", "institutes/alpha/qrafted.db", "institutes/beta/qrafted.db"):
             self.assertIn(name, manifest["files"])
         self.assertTrue(any(f.startswith("institutes/alpha/figures/") for f in manifest["files"]))
         self.assertFalse(any(f.endswith(("-wal", "-shm")) for f in manifest["files"]))
@@ -74,8 +74,8 @@ class BackupTests(ServerCase):
         self.addCleanup(shutil.rmtree, os.path.dirname(target), True)
         self.assertIsNone(backups.restore(path, target))
         for slug in ("alpha", "beta"):
-            a = sqlite3.connect(os.path.join(self.data, "institutes", slug, "paper_desk.db"))
-            b = sqlite3.connect(os.path.join(target, "institutes", slug, "paper_desk.db"))
+            a = sqlite3.connect(os.path.join(self.data, "institutes", slug, "qrafted.db"))
+            b = sqlite3.connect(os.path.join(target, "institutes", slug, "qrafted.db"))
             self.assertEqual(a.execute("SELECT COUNT(*), MAX(text) FROM questions").fetchone(),
                              b.execute("SELECT COUNT(*), MAX(text) FROM questions").fetchone())
             a.close()
@@ -103,7 +103,7 @@ class BackupTests(ServerCase):
         bad = os.path.join(self.out, "bad.tar.gz")
         with tempfile.TemporaryDirectory() as tmp:
             backups.unpack(path, tmp)
-            with open(os.path.join(tmp, "institutes", "beta", "paper_desk.db"), "r+b") as fh:
+            with open(os.path.join(tmp, "institutes", "beta", "qrafted.db"), "r+b") as fh:
                 fh.seek(5000)
                 fh.write(b"\x00garbage\x00" * 50)
             with tarfile.open(bad, "w:gz") as tar:
@@ -143,7 +143,7 @@ class BackupTests(ServerCase):
         self.assertFalse(failing["copied"])
         self.assertIn("could not be copied", failing["error"])
         # the tool's exit status tells systemd
-        env = dict(os.environ, PAPER_DESK_DATA=self.data, PAPER_DESK_BACKUP_DIR=self.out, PAPER_DESK_BACKUP_COPY="false")
+        env = dict(os.environ, QRAFTED_DATA=self.data, QRAFTED_BACKUP_DIR=self.out, QRAFTED_BACKUP_COPY="false")
         done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "backup.py")], env=env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         # the owner panel sees how it went, never the archives
@@ -153,8 +153,8 @@ class BackupTests(ServerCase):
         cc.commit()
         cc.close()
         owner.json("POST", "/api/owner/login", {"username": "boss", "password": "owner-pass-1"})
-        os.environ["PAPER_DESK_BACKUP_DIR"] = self.out
-        self.addCleanup(os.environ.pop, "PAPER_DESK_BACKUP_DIR", None)
+        os.environ["QRAFTED_BACKUP_DIR"] = self.out
+        self.addCleanup(os.environ.pop, "QRAFTED_BACKUP_DIR", None)
         status, res = owner.json("GET", "/api/owner/backup")
         self.assertEqual(status, 200)
         self.assertFalse(res["last"]["ok"])
@@ -223,8 +223,8 @@ class BackupTests(ServerCase):
 class RateLimitTests(ServerCase):
     def test_limiter_window(self):
         lim = ratelimit.Limiter()
-        os.environ["PAPER_DESK_RATE_LOGIN_IP"] = "3/10"
-        self.addCleanup(os.environ.pop, "PAPER_DESK_RATE_LOGIN_IP", None)
+        os.environ["QRAFTED_RATE_LOGIN_IP"] = "3/10"
+        self.addCleanup(os.environ.pop, "QRAFTED_RATE_LOGIN_IP", None)
         for t in (0, 1, 2):
             lim.hit("login_ip", "1.2.3.4", now=t)
         with self.assertRaises(ratelimit.Limited) as ctx:
@@ -235,16 +235,16 @@ class RateLimitTests(ServerCase):
 
     def test_client_address_behind_the_proxy(self):
         self.assertEqual(ratelimit.client_ip("127.0.0.1", "9.9.9.9"), "127.0.0.1")  # proxy not trusted: ignored
-        os.environ["PAPER_DESK_TRUST_PROXY"] = "1"
-        self.addCleanup(os.environ.pop, "PAPER_DESK_TRUST_PROXY", None)
+        os.environ["QRAFTED_TRUST_PROXY"] = "1"
+        self.addCleanup(os.environ.pop, "QRAFTED_TRUST_PROXY", None)
         self.assertEqual(ratelimit.client_ip("127.0.0.1", "6.6.6.6, 9.9.9.9"), "9.9.9.9")  # the proxy's own entry
         self.assertEqual(ratelimit.client_ip("203.0.113.5", "9.9.9.9"), "203.0.113.5")  # not from this machine
         self.assertEqual(ratelimit.client_ip("127.0.0.1", "not-an-ip"), "127.0.0.1")
 
     def test_login_limits_over_http(self):
         seed("alpha", "AAA", self.days(200))
-        os.environ.update(PAPER_DESK_RATE_LOGIN_USER="4/600", PAPER_DESK_RATE_LOGIN_IP="6/600", PAPER_DESK_TRUST_PROXY="1")
-        for k in ("PAPER_DESK_RATE_LOGIN_USER", "PAPER_DESK_RATE_LOGIN_IP", "PAPER_DESK_RATE_TRUST_PROXY", "PAPER_DESK_TRUST_PROXY"):
+        os.environ.update(QRAFTED_RATE_LOGIN_USER="4/600", QRAFTED_RATE_LOGIN_IP="6/600", QRAFTED_TRUST_PROXY="1")
+        for k in ("QRAFTED_RATE_LOGIN_USER", "QRAFTED_RATE_LOGIN_IP", "QRAFTED_RATE_TRUST_PROXY", "QRAFTED_TRUST_PROXY"):
             self.addCleanup(os.environ.pop, k, None)
         c = self.client()
         wrong = {"institute": "alpha", "username": "teacher", "password": "wrong-pass"}
@@ -270,16 +270,16 @@ class RateLimitTests(ServerCase):
 
     def test_api_and_upload_limits(self):
         seed("alpha", "AAA", self.days(200))
-        os.environ.update(PAPER_DESK_RATE_API_IP="5/600")
-        self.addCleanup(os.environ.pop, "PAPER_DESK_RATE_API_IP", None)
+        os.environ.update(QRAFTED_RATE_API_IP="5/600")
+        self.addCleanup(os.environ.pop, "QRAFTED_RATE_API_IP", None)
         c = self.client()
         codes = [c.request("GET", "/api/health")[0] for _ in range(6)]
         self.assertEqual(codes, [200] * 5 + [429])
         self.assertEqual(c.request("GET", "/")[0], 200)  # the page itself is not counted
-        os.environ.pop("PAPER_DESK_RATE_API_IP")
+        os.environ.pop("QRAFTED_RATE_API_IP")
         ratelimit.LIMITER.reset()
-        os.environ["PAPER_DESK_RATE_UPLOAD_IP"] = "2/600"
-        self.addCleanup(os.environ.pop, "PAPER_DESK_RATE_UPLOAD_IP", None)
+        os.environ["QRAFTED_RATE_UPLOAD_IP"] = "2/600"
+        self.addCleanup(os.environ.pop, "QRAFTED_RATE_UPLOAD_IP", None)
         c.login("alpha", "teacher")
         codes = [c.request("POST", "/api/ws/1/figures", raw=b"not an image")[0] for _ in range(3)]
         self.assertEqual(codes[-1], 429)
@@ -305,14 +305,14 @@ class OpsTests(ServerCase):
 
     def test_deploy_files(self):
         d = os.path.join(ROOT, "deploy")
-        unit = read(os.path.join(d, "paperdesk.service"))
-        for key in ("User=paperdesk", "EnvironmentFile=/etc/paperdesk/env", "ProtectSystem=strict", "NoNewPrivileges=yes",
-                    "ReadWritePaths=/var/lib/paperdesk", "--host 127.0.0.1", "UMask=0077"):
+        unit = read(os.path.join(d, "qrafted.service"))
+        for key in ("User=qrafted", "EnvironmentFile=/etc/qrafted/env", "ProtectSystem=strict", "NoNewPrivileges=yes",
+                    "ReadWritePaths=/var/lib/qrafted", "--host 127.0.0.1", "UMask=0077"):
             self.assertIn(key, unit)
-        timer = read(os.path.join(d, "paperdesk-backup.timer"))
+        timer = read(os.path.join(d, "qrafted-backup.timer"))
         self.assertIn("Asia/Kolkata", timer)
         self.assertIn("Persistent=true", timer)
-        self.assertIn("tools/backup.py", read(os.path.join(d, "paperdesk-backup.service")))
+        self.assertIn("tools/backup.py", read(os.path.join(d, "qrafted-backup.service")))
         caddy = read(os.path.join(d, "Caddyfile"))
         self.assertIn("ask http://127.0.0.1:8000/api/internal/tls-check", caddy)
         self.assertIn("respond @internal 404", caddy)

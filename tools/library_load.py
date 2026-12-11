@@ -55,7 +55,7 @@ def main(argv=None):
     parser.add_argument("--shift", default="", help='the sitting, e.g. "27 Jan shift 1"')
     parser.add_argument("--figures", help="folder with the figure files named in the figure column")
     parser.add_argument("--library", help="library file (default data/library.db)")
-    parser.add_argument("--data", help="data folder (default PAPER_DESK_DATA or ./data)")
+    parser.add_argument("--data", help="data folder (default QRAFTED_DATA or ./data)")
     parser.add_argument("--summary", action="store_true", help="only print what the library holds")
     args = parser.parse_args(argv)
     if args.data:

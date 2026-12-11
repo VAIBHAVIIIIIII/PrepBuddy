@@ -26,7 +26,7 @@ function openDialog(title, content) {
 function shell(...content) {
   return [
     h('div', { class: 'top' }, h('div', { class: 'top-in' },
-      h('span', { class: 'brand' }, 'Paper Desk'), h('span', { class: 'inst' }, 'Platform owner'),
+      h('span', { class: 'brand' }, 'Qrafted'), h('span', { class: 'inst' }, 'Platform owner'),
       ostate.owner ? h('span', { class: 'who' }, ostate.owner.name) : null,
       ostate.owner ? h('button', { type: 'button', onclick: passwordDialog }, 'Change password') : null,
       ostate.owner ? h('button', { type: 'button', onclick: logout }, 'Sign out') : null)),
@@ -228,7 +228,7 @@ function backupNote(b) {
   if (!l.ok) return h('div', { class: 'banner warn', role: 'alert' }, `The last backup (${when}) failed: ${l.error || 'unknown error'}`);
   if (hours > 36) return h('div', { class: 'banner warn', role: 'alert' }, `The last backup was ${when}, more than a day ago. Check the backup timer.`);
   return h('p', { class: 'small muted' }, `Last backup ${when}: ${l.institutes} institutes, ${(l.size / 1048576).toFixed(1)} MB, `
-    + (l.copied ? 'copied off the machine.' : 'NOT copied off the machine (set PAPER_DESK_BACKUP_COPY).') + ` ${b.archives} archives kept here.`);
+    + (l.copied ? 'copied off the machine.' : 'NOT copied off the machine (set QRAFTED_BACKUP_COPY).') + ` ${b.archives} archives kept here.`);
 }
 
 function viewList() {

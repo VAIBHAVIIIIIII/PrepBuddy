@@ -48,7 +48,7 @@ def send_email(to, subject, text, smtp=None):
     if not (to and email_enabled()):
         return False
     msg = EmailMessage()
-    msg["From"] = os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER") or "paper-desk@localhost"
+    msg["From"] = os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER") or "qrafted@localhost"
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(text)
@@ -84,7 +84,7 @@ def deliver(conn, user_id, title, body="", link="", outside=True, push_sender=No
         used.append("push")
         return used
     row = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
-    if row and row["email"] and send_email(row["email"], title, body + (f"\n\nOpen Paper Desk: {link}" if link else ""), smtp):
+    if row and row["email"] and send_email(row["email"], title, body + (f"\n\nOpen Qrafted: {link}" if link else ""), smtp):
         used.append("email")
     return used
 

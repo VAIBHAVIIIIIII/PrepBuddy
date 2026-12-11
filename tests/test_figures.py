@@ -10,8 +10,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
-os.environ["PAPER_DESK_FIGURES"] = tempfile.mkdtemp()
-os.environ["PAPER_DESK_UPLOADS"] = tempfile.mkdtemp()
+os.environ["QRAFTED_FIGURES"] = tempfile.mkdtemp()
+os.environ["QRAFTED_UPLOADS"] = tempfile.mkdtemp()
 import backup_export  # noqa: E402
 import engine  # noqa: E402
 import figures  # noqa: E402

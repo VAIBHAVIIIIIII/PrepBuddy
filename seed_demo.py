@@ -1,4 +1,4 @@
-"""Load demo data so you can try Paper Desk straight away.
+"""Load demo data so you can try Qrafted straight away.
 
     python3 seed_demo.py                  # the institute "demo" (created with a one-year licence if missing)
     python3 seed_demo.py --institute abc  # another institute
@@ -487,7 +487,7 @@ def open_institute(slug):
         cc.commit()
     cc.close()
     if not tenancy.exists(slug):
-        password = tenancy.create(slug, "admin", os.environ.get("PAPER_DESK_ADMIN_PASSWORD"))
+        password = tenancy.create(slug, "admin", os.environ.get("QRAFTED_ADMIN_PASSWORD"))
         print(f"Institute {slug}: admin account 'admin', password {password}")
     conn = tenancy.connect(slug)
     db.init_db(conn, create_admin=False)

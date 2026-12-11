@@ -20,9 +20,9 @@ Needs Python 3.9 or newer. The app itself needs no packages. Reading PDFs needs 
 as before except that a question has to be given an easy/medium/hard level by hand.
 
 On the first run the server prints the **platform owner** password once (username `owner`; set
-`PAPER_DESK_OWNER_PASSWORD` before the first run to choose it). The owner creates institutes at `/owner`; each new
+`QRAFTED_OWNER_PASSWORD` before the first run to choose it). The owner creates institutes at `/owner`; each new
 institute gets a first admin account whose password is shown once there. `seed_demo.py` creates the institute
-`demo` itself and prints its admin password (or uses `PAPER_DESK_ADMIN_PASSWORD`). Demo teachers `phys.a`,
+`demo` itself and prints its admin password (or uses `QRAFTED_ADMIN_PASSWORD`). Demo teachers `phys.a`,
 `maths.a`, `phys.b` use the password `demo-pass-1`; delete or reset them before real use.
 
 The page loads KaTeX (formulas) and fonts from public CDNs, so the browser needs internet. For an
@@ -34,12 +34,12 @@ Qrafted is hosted for many coaching institutes. Each institute's data lives in i
 else ever opens them:
 
     data/control.db                          institutes, licences, exam entitlements, owner accounts, usage counters
-    data/institutes/<code>/paper_desk.db     that institute's users, banks and papers
+    data/institutes/<code>/qrafted.db        that institute's users, banks and papers
     data/institutes/<code>/figures/          its figures
     data/institutes/<code>/uploads/          its PDFs and photos waiting for review
 
-`PAPER_DESK_DATA` moves the whole `data/` folder. At sign-in the institute comes from the subdomain when
-`PAPER_DESK_DOMAIN` is set (`sunrise.example.com` is the institute `sunrise`), otherwise from the "Institute code"
+`QRAFTED_DATA` moves the whole `data/` folder. At sign-in the institute comes from the subdomain when
+`QRAFTED_DOMAIN` is set (`sunrise.example.com` is the institute `sunrise`), otherwise from the "Institute code"
 field. The session cookie names the institute, and every request opens only that institute's file.
 
 **Roles.** The platform owner manages institutes and licences and sees licence and usage numbers only, never
@@ -70,7 +70,7 @@ Asia/Kolkata):
 The owner extends a licence at `/owner` ("Extend 1 year" counts from `valid_until`, or from today when it has
 already run out) or edits any field. Every change is logged with who made it.
 
-**Moving the old single-institute data.** `python3 tools/migrate_to_institutes.py` copies `data/paper_desk.db`
+**Moving the old single-institute data.** `python3 tools/migrate_to_institutes.py` copies `data/qrafted.db`
 (with SQLite's online backup), `data/figures/` and `data/uploads/` into the institute `demo` and gives it a one-year
 licence for all exams. Everyone then signs in with institute code `demo` and their old username and password.
 The old files are left in place for you to move somewhere safe. Options: `--slug`, `--name`, `--valid-until`, `--exams`.
@@ -157,7 +157,7 @@ Advanced patterns became this one; "JEE Advanced with paragraphs and matching" s
   every teacher with a missing section is reminded and each admin gets a summary; on the day before (or on the day
   itself if the day before was missed) once more. Each reminder is written to `reminder_log` under a unique key
   before it is sent, so it goes out once however often the job runs. The server runs the job every 15 minutes
-  (`PAPER_DESK_REMINDER_MINUTES`, 0 = off; then use `tools/send_reminders.py` from cron). Only institutes whose
+  (`QRAFTED_REMINDER_MINUTES`, 0 = off; then use `tools/send_reminders.py` from cron). Only institutes whose
   licence is active get reminders.
 - **Channels:** the in-app list ("Notifications" at the top) always; web push to the person's subscribed browsers
   and phones; e-mail (`SMTP_*` settings) when no push got through and the admin has set an address under People.
@@ -295,7 +295,7 @@ workspace's figures; an admin can open figures that are on finalized papers.
 
 ## Where the questions live, and backups
 
-The live store is one SQLite database per institute (`data/institutes/<code>/paper_desk.db`): fast to query, one file, nothing to run.
+The live store is one SQLite database per institute (`data/institutes/<code>/qrafted.db`): fast to query, one file, nothing to run.
 GitHub is not used as the live store, because question states change with every paper and teachers edit at
 the same time. Use it for backups and for loading past-year papers instead.
 
@@ -305,15 +305,15 @@ the same time. Use it for backups and for loading past-year papers instead.
   that folder (it includes a `figures/` folder) to a **private** repository on a schedule (a cron job or Task Scheduler entry running the
   export, then `git add`, `git commit`, `git push`). CSV columns for matrix questions: `left` and `right`, items separated by `|`.
 - Do not commit any database file (`data/control.db`, `data/institutes/`) or upload folder: they hold password hashes and your unreviewed
-  uploads. `.gitignore` covers both. If `data/paper_desk.db` is already in your repository, remove it
-  with `git rm --cached data/paper_desk.db` and change the admin password.
-- For a copy of the database file itself: `python3 tools/backup_export.py --db-copy /safe/place/paper_desk.db`.
+  uploads. `.gitignore` covers both. If `data/qrafted.db` is already in your repository, remove it
+  with `git rm --cached data/qrafted.db` and change the admin password.
+- For a copy of the database file itself: `python3 tools/backup_export.py --db-copy /safe/place/qrafted.db`.
 
 **Whole-platform backups** (what the server runs every night, see docs/DEPLOY.md):
 
 - `python3 tools/backup.py` copies every database with SQLite's online backup API (safe while the server runs), plus
-  every institute's pictures and uploads, checks them, packs one archive into `PAPER_DESK_BACKUP_DIR` (default
-  `backups/` next to `data/`), runs `PAPER_DESK_BACKUP_COPY` to copy it off the machine, and keeps the newest archive
+  every institute's pictures and uploads, checks them, packs one archive into `QRAFTED_BACKUP_DIR` (default
+  `backups/` next to `data/`), runs `QRAFTED_BACKUP_COPY` to copy it off the machine, and keeps the newest archive
   of each of the last 14 days and 8 weeks. `--verify ARCHIVE` checks an archive.
 - `python3 tools/restore.py ARCHIVE --data DIR [--institute CODE] [--force]` restores everything or one institute.
   The data it replaces is moved aside, never deleted.
@@ -324,7 +324,7 @@ the same time. Use it for backups and for loading past-year papers instead.
 ## Deploying
 
 `sudo bash deploy/install.sh example.com you@example.com` on an Ubuntu server sets up Caddy (HTTPS for the domain and
-every institute's subdomain), the systemd service, `/etc/paperdesk/env` for secrets, and the nightly backup timer.
+every institute's subdomain), the systemd service, `/etc/qrafted/env` for secrets, and the nightly backup timer.
 The whole guide, including DNS, off-site encrypted copies and a restore drill, is docs/DEPLOY.md.
 `GET /api/health` answers `{"ok": true}` for an uptime monitor.
 
@@ -354,17 +354,17 @@ dialog and pick "Save as PDF". Formulas, numbering and page breaks are handled b
 
 - Passwords are salted PBKDF2. Sessions are HttpOnly, SameSite=Lax cookies that expire after 12 hours.
 - All changes require a JSON request, which blocks cross-site form posts.
-- Run it behind HTTPS (a reverse proxy such as Caddy or nginx) and set `PAPER_DESK_SECURE=1` so the
+- Run it behind HTTPS (a reverse proxy such as Caddy or nginx) and set `QRAFTED_SECURE=1` so the
   cookie is marked Secure. Bind to `0.0.0.0` only behind that proxy.
 - Each institute's session cookie is `<code>.<token>`, kept on the one host (no Domain attribute). A token is looked
   up only in its own institute's file, and a cookie whose code disagrees with the subdomain is ignored.
 - The owner panel uses its own cookie and only `data/control.db`. It can create an institute and reset an institute
   admin's password, and nothing else inside an institute.
 - Secrets for reminders live only in the environment: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`,
-  `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS`; `PAPER_DESK_BASE_URL` makes e-mail links absolute.
+  `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS`; `QRAFTED_BASE_URL` makes e-mail links absolute.
 - Requests are rate limited per address (sign-ins also per username), with HTTP 429 and `Retry-After`. The limits
-  are in docs/DEPLOY.md and can be changed with `PAPER_DESK_RATE_<RULE>=<requests>/<seconds>`. Behind a proxy on the
-  same machine, set `PAPER_DESK_TRUST_PROXY=1` so the visitor's address is counted (otherwise `X-Forwarded-For` is ignored).
+  are in docs/DEPLOY.md and can be changed with `QRAFTED_RATE_<RULE>=<requests>/<seconds>`. Behind a proxy on the
+  same machine, set `QRAFTED_TRUST_PROXY=1` so the visitor's address is counted (otherwise `X-Forwarded-For` is ignored).
 - Nightly backups of every file: see below and docs/DEPLOY.md.
 
 ## Files

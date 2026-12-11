@@ -115,7 +115,7 @@ class Client:
         data = None
         if raw is not None:
             data = raw
-            hdrs.setdefault("X-Paper-Desk", "1")
+            hdrs.setdefault("X-Qrafted", "1")
         elif method != "GET":
             data = json.dumps(body or {}).encode()
             hdrs["Content-Type"] = "application/json"
@@ -283,11 +283,11 @@ class InstituteHttpTests(ServerCase):
         seed("beta", "BBB", self.days(200))
         for slug in ("alpha", "beta"):
             folder = os.path.join(self.data, "institutes", slug)
-            self.assertTrue(os.path.isfile(os.path.join(folder, "paper_desk.db")))
+            self.assertTrue(os.path.isfile(os.path.join(folder, "qrafted.db")))
             self.assertTrue(os.listdir(os.path.join(folder, "figures")))
             self.assertTrue(os.listdir(os.path.join(folder, "uploads")))
         self.assertFalse(os.path.exists(os.path.join(self.data, "figures")))
-        self.assertFalse(os.path.exists(os.path.join(self.data, "paper_desk.db")))
+        self.assertFalse(os.path.exists(os.path.join(self.data, "qrafted.db")))
         cc = control.connect()
         tables = {r[0] for r in cc.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         cc.close()
@@ -296,8 +296,8 @@ class InstituteHttpTests(ServerCase):
     def test_no_route_reads_another_institutes_data(self):
         """Signed in to alpha as teacher and as admin, call every route with ids 1 to 4 (ids repeat across
         institutes, since each file counts from 1). Nothing from beta may come back."""
-        os.environ["PAPER_DESK_RATE_LIMITS"] = "0"  # hundreds of requests: rate limits are tested on their own
-        self.addCleanup(os.environ.pop, "PAPER_DESK_RATE_LIMITS", None)
+        os.environ["QRAFTED_RATE_LIMITS"] = "0"  # hundreds of requests: rate limits are tested on their own
+        self.addCleanup(os.environ.pop, "QRAFTED_RATE_LIMITS", None)
         seed("alpha", "AAA", self.days(200))
         b = seed("beta", "BBB", self.days(200))
         teacher, admin = self.client(), self.client()
@@ -469,9 +469,9 @@ class MigrationTests(unittest.TestCase):
     def test_old_file_becomes_the_demo_institute(self):
         import migrate_to_institutes
         old = tempfile.mkdtemp()
-        os.environ["PAPER_DESK_FIGURES"] = os.path.join(old, "figures")
+        os.environ["QRAFTED_FIGURES"] = os.path.join(old, "figures")
         try:
-            conn = db.connect(os.path.join(old, "paper_desk.db"))
+            conn = db.connect(os.path.join(old, "qrafted.db"))
             db.init_db(conn, admin_password=PASSWORD)
             teacher = db.create_user(conn, "phys.a", "Teacher", PASSWORD, "teacher")
             subj = conn.execute("INSERT INTO subjects (name) VALUES ('Physics')").lastrowid
@@ -485,11 +485,11 @@ class MigrationTests(unittest.TestCase):
             conn.commit()
             conn.close()
         finally:
-            del os.environ["PAPER_DESK_FIGURES"]
+            del os.environ["QRAFTED_FIGURES"]
         new = tempfile.mkdtemp()
         tenancy.configure(new)
         try:
-            out = migrate_to_institutes.migrate(os.path.join(old, "paper_desk.db"))
+            out = migrate_to_institutes.migrate(os.path.join(old, "qrafted.db"))
             self.assertEqual(out["counts"]["questions"], 5)
             self.assertEqual(out["copied"], ["figures"])
             conn = tenancy.connect("demo")
@@ -506,8 +506,8 @@ class MigrationTests(unittest.TestCase):
             cc.close()
             self.assertEqual((inst["licence"]["state"], inst["licence"]["exams"]), ("active", sorted(control.EXAMS)))
             with self.assertRaises(migrate_to_institutes.MigrationError):  # never overwrites
-                migrate_to_institutes.migrate(os.path.join(old, "paper_desk.db"))
-            self.assertTrue(os.path.isfile(os.path.join(old, "paper_desk.db")))  # the old file is left in place
+                migrate_to_institutes.migrate(os.path.join(old, "qrafted.db"))
+            self.assertTrue(os.path.isfile(os.path.join(old, "qrafted.db")))  # the old file is left in place
         finally:
             tenancy.configure(None)
 

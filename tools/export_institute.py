@@ -4,7 +4,7 @@
         Readable files for the institute itself: every question (JSON, and CSV in the import layout), pictures,
         papers, exams and the list of people. No passwords. Safe to hand over, for example when an institute leaves.
 
-    python3 tools/export_institute.py --institute sunrise --full --out /var/backups/paperdesk
+    python3 tools/export_institute.py --institute sunrise --full --out /var/backups/qrafted
         The institute's database file, pictures and uploads as a checked archive, to move the institute to another
         server with tools/restore.py --institute. It holds password hashes: keep it private.
 """
@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--institute", required=True)
     parser.add_argument("--out", required=True, help="a .zip file (readable export) or a folder (--full)")
     parser.add_argument("--full", action="store_true", help="the database and files, for moving servers")
-    parser.add_argument("--data", help="the data folder (default PAPER_DESK_DATA or ./data)")
+    parser.add_argument("--data", help="the data folder (default QRAFTED_DATA or ./data)")
     args = parser.parse_args()
     if args.data:
         tenancy.configure(args.data)

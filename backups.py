@@ -1,9 +1,9 @@
 """Phase 8: consistent backups of the whole platform, checks, pruning, copying off the machine, and restore.
 
-An archive (paperdesk-YYYYMMDD-HHMMSS.tar.gz) holds:
+An archive (qrafted-YYYYMMDD-HHMMSS.tar.gz) holds:
   manifest.json                         what is inside, with sizes and SHA-256 sums
   control.db, library.db, syllabus.db   the platform's files
-  institutes/<code>/paper_desk.db       one file per institute
+  institutes/<code>/qrafted.db       one file per institute
   institutes/<code>/figures/..., uploads/...   its pictures and uploaded pages
 
 Databases are copied with SQLite's online backup API, so the copy is consistent while the server keeps running.
@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 FORMAT = 1
 PLATFORM_FILES = ("control.db", "library.db", "syllabus.db")
 INSTITUTE_FOLDERS = ("figures", "uploads")
-PREFIX = "paperdesk-"
+PREFIX = "qrafted-"
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -66,7 +66,7 @@ def institutes_in(data_dir):
     if not os.path.isdir(root):
         return []
     return sorted(d for d in os.listdir(root)
-                  if re.fullmatch(r"[a-z0-9-]{1,40}", d) and os.path.isfile(os.path.join(root, d, "paper_desk.db")))
+                  if re.fullmatch(r"[a-z0-9-]{1,40}", d) and os.path.isfile(os.path.join(root, d, "qrafted.db")))
 
 
 def snapshot(data_dir, staging, only=None):
@@ -80,7 +80,7 @@ def snapshot(data_dir, staging, only=None):
             if os.path.isfile(src):
                 copy_db(src, os.path.join(staging, name))
     for slug in slugs:
-        copy_db(os.path.join(data_dir, "institutes", slug, "paper_desk.db"), os.path.join(staging, "institutes", slug, "paper_desk.db"))
+        copy_db(os.path.join(data_dir, "institutes", slug, "qrafted.db"), os.path.join(staging, "institutes", slug, "qrafted.db"))
     for slug in slugs:  # pictures after every database (see the module notes)
         for folder in INSTITUTE_FOLDERS:
             src = os.path.join(data_dir, "institutes", slug, folder)
@@ -103,7 +103,7 @@ def snapshot(data_dir, staging, only=None):
 
 
 def make_archive(data_dir, out_dir, now=None, only=None):
-    """Write paperdesk-<time>.tar.gz (or paperdesk-<code>-<time>.tar.gz for one institute). Returns its path."""
+    """Write qrafted-<time>.tar.gz (or qrafted-<code>-<time>.tar.gz for one institute). Returns its path."""
     now = now or datetime.now(IST)
     os.makedirs(out_dir, exist_ok=True)
     name = PREFIX + (f"{only}-" if only else "") + now.strftime("%Y%m%d-%H%M%S") + ".tar.gz"
@@ -216,7 +216,7 @@ def prune(out_dir, keep_daily=14, keep_weekly=8):
 
 def copy_off(archive, command, timeout=3600):
     """Run the copy command, with {archive} replaced by the archive's path, for example
-    rclone copy {archive} offsite:paperdesk     or     rsync -a {archive} backup@other-host:paperdesk/
+    rclone copy {archive} offsite:qrafted     or     rsync -a {archive} backup@other-host:qrafted/
     No shell is used. Returns (ok, last lines of output)."""
     args = [a.replace("{archive}", archive) for a in shlex.split(command)]
     if not any(archive in a for a in args):

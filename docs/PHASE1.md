@@ -18,7 +18,7 @@
   device), the institute's name in the header, the renewal and read-only banners, the locked message, an
   "Export my questions" button. A new owner panel at `/owner` (list with state and 30-day usage, new
   institute, licence editor with "Extend 1 year/30 days", history, admin password reset).
-- **Tools**: `tools/migrate_to_institutes.py` (old `data/paper_desk.db` + figures + uploads to the institute
+- **Tools**: `tools/migrate_to_institutes.py` (old `data/qrafted.db` + figures + uploads to the institute
   `demo`, using SQLite's backup API; never overwrites). `seed_demo.py`, `tools/import_questions.py` and
   `tools/backup_export.py` take `--institute`. Export code moved to `exporter.py`.
 - Small fixes found by the browser check: a favicon (`static/icon.svg`) and tables inside cards scroll
@@ -53,7 +53,7 @@ sideways scrolling. The only console lines are Chrome's notes on the deliberate 
 
 ## Assumptions for the owner to confirm
 
-1. **Retention** is 90 days after the read-only week ends (`PAPER_DESK_RETENTION_DAYS` sets the default, and each
+1. **Retention** is 90 days after the read-only week ends (`QRAFTED_RETENTION_DAYS` sets the default, and each
    licence can override it). Nothing is deleted automatically yet: the owner panel shows "keep data until".
    Automatic deletion (or a deletion tool) can come with the phase 8 tooling.
 2. **Read-only** blocks every change except signing in and out and changing one's own password. That includes admin
@@ -66,7 +66,7 @@ sideways scrolling. The only console lines are Chrome's notes on the deliberate 
 6. **Usage counters** are: sign-ins, questions added (one at a time), papers generated, papers finalized, AI
    page reads. Say if you want others (for example storage size per institute).
 7. **The first owner account** is `owner`, its password printed once on the first server start (or taken from
-   `PAPER_DESK_OWNER_PASSWORD`). Owner passwords need 10 characters.
+   `QRAFTED_OWNER_PASSWORD`). Owner passwords need 10 characters.
 8. **Institute codes** are lower-case letters, digits and dashes, 2 to 32 long; `www`, `owner`, `api`, `app`,
    `static`, `mail`, `admin`, `assets`, `cdn`, `status` are reserved for subdomains.
 9. Sessions still last 12 hours; "keep me signed in" for phones is phase 7.

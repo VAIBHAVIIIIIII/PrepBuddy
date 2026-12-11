@@ -5,9 +5,9 @@
 - **Deployment files** (`deploy/`; the full guide is `docs/DEPLOY.md`).
   - `install.sh`:
     - sets up a whole Ubuntu server from scratch, and can be run again to update;
-    - creates the `paperdesk` user, `/opt/paperdesk` (the code, read-only for the service) and
-      `/var/lib/paperdesk` (the data and backups);
-    - writes `/etc/paperdesk/env` once, with new VAPID keys, and never overwrites it;
+    - creates the `qrafted` user, `/opt/qrafted` (the code, read-only for the service) and
+      `/var/lib/qrafted` (the data and backups);
+    - writes `/etc/qrafted/env` once, with new VAPID keys, and never overwrites it;
     - prints the owner password once;
     - installs Caddy, the systemd units and the timer, then checks `/api/health`.
   - `Caddyfile`:
@@ -17,12 +17,12 @@
     - visitors are refused `/api/internal/*`;
     - a 10 MB body limit, compression, HSTS and a rolled log.
   - `nginx.conf.example`: the alternative, with one wildcard certificate obtained by a DNS challenge.
-  - `paperdesk.service`:
-    - runs as `paperdesk` on 127.0.0.1:8000;
-    - sandboxed: `ProtectSystem=strict` with only `/var/lib/paperdesk` writable, no capabilities,
+  - `qrafted.service`:
+    - runs as `qrafted` on 127.0.0.1:8000;
+    - sandboxed: `ProtectSystem=strict` with only `/var/lib/qrafted` writable, no capabilities,
       `NoNewPrivileges`, `UMask=0077` and more;
     - stops cleanly on SIGTERM: the server now finishes and logs "Stopped."
-  - `paperdesk-backup.service` and `.timer`: every night at 02:30 India time; a missed night runs at the next start.
+  - `qrafted-backup.service` and `.timer`: every night at 02:30 India time; a missed night runs at the next start.
   - `env.example`: every setting with a comment and no secret filled in.
 - **Backups** (`backups.py`, `tools/backup.py`, `tools/restore.py`).
   - What a run does:
@@ -31,7 +31,7 @@
     2. Adds every institute's pictures and uploads.
     3. Runs `integrity_check` on each copy and writes a manifest of SHA-256 sums.
     4. Writes one archive (mode 600), then unpacks it again to verify it.
-    5. Runs `PAPER_DESK_BACKUP_COPY` to copy it off the machine. `{archive}` is replaced and no shell is used; rclone
+    5. Runs `QRAFTED_BACKUP_COPY` to copy it off the machine. `{archive}` is replaced and no shell is used; rclone
        crypt is documented.
     6. Prunes to the newest archive of each of the last 14 days and 8 weeks.
   - Results:
@@ -62,9 +62,9 @@
     - all `/api/` requests: per address.
   - A request over a limit gets HTTP 429 with `code: rate_limited` and `Retry-After`. The existing screens already
     show the error message.
-  - `X-Forwarded-For` is read only when `PAPER_DESK_TRUST_PROXY=1` and the request comes from the same machine. Then
+  - `X-Forwarded-For` is read only when `QRAFTED_TRUST_PROXY=1` and the request comes from the same machine. Then
     the last entry is used: the one the proxy wrote.
-  - Every limit can be changed with `PAPER_DESK_RATE_<RULE>`.
+  - Every limit can be changed with `QRAFTED_RATE_<RULE>`.
 - **Health:** `GET /api/health` returns `{"ok": true}` once the control database answers.
 
 ## Tests

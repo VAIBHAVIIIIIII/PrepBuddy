@@ -40,7 +40,7 @@
     2. Push or e-mail is sent after that.
     3. The channels used are recorded on the log row.
     - A second run finds the row and sends nothing.
-  - The server runs a pass every 15 minutes in a background thread (`PAPER_DESK_REMINDER_MINUTES`, 0 = off).
+  - The server runs a pass every 15 minutes in a background thread (`QRAFTED_REMINDER_MINUTES`, 0 = off).
     `tools/send_reminders.py` does the same from cron. Only institutes with an active licence are included.
 - **Channels** (`notify.py`, `webpush.py`).
   - In-app always.

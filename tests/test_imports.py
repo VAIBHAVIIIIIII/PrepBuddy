@@ -8,7 +8,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-os.environ["PAPER_DESK_UPLOADS"] = tempfile.mkdtemp()
+os.environ["QRAFTED_UPLOADS"] = tempfile.mkdtemp()
 import ai  # noqa: E402
 import engine  # noqa: E402
 import imports  # noqa: E402

@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Paper Desk",
-  "short_name": "Paper Desk",
+  "name": "Qrafted",
+  "short_name": "Qrafted",
   "description": "Question banks, exam papers and reminders for coaching institutes.",
   "start_url": "/?source=app",
   "scope": "/",

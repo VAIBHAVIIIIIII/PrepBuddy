@@ -123,11 +123,11 @@ def workspace_zip(conn, ws_id):
 # Phase 8: one institute's data, to hand to the institute (readable files only)
 # ----------------------------------------------------------------------------------------------
 
-EXPORT_README = """Paper Desk export: {name} ({slug}), made {when}
+EXPORT_README = """Qrafted export: {name} ({slug}), made {when}
 
 questions/questions.json   every question of every workspace, with its topic, answer, solution and state
 questions/*.csv            single-correct, multiple-correct, numerical and matrix questions, in the layout
-                           Paper Desk's CSV import reads (paragraph questions are in the JSON only)
+                           Qrafted's CSV import reads (paragraph questions are in the JSON only)
 questions/figures/         the pictures the questions and solutions use
 papers.json                every paper: sections, questions in order, answers. Past-year questions from the
                            platform's shared library are not the institute's data: they appear as placeholders.

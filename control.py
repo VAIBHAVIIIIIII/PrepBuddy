@@ -38,7 +38,7 @@ ACCESS = {
 IST = timezone(timedelta(hours=5, minutes=30))  # India has no daylight saving, so a fixed offset is exact
 RENEWAL_NOTICE_DAYS = 30
 DEFAULT_READ_ONLY_DAYS = 7
-DEFAULT_RETENTION_DAYS = int(os.environ.get("PAPER_DESK_RETENTION_DAYS") or 90)
+DEFAULT_RETENTION_DAYS = int(os.environ.get("QRAFTED_RETENTION_DAYS") or 90)
 OWNER_SESSION_TTL = 12 * 3600
 
 SCHEMA = """
@@ -374,7 +374,7 @@ def ensure_owner(conn):
     """Create the first owner account when there is none. Returns its password once, otherwise None."""
     if conn.execute("SELECT COUNT(*) FROM owners").fetchone()[0]:
         return None
-    password = os.environ.get("PAPER_DESK_OWNER_PASSWORD") or secrets.token_urlsafe(12)
+    password = os.environ.get("QRAFTED_OWNER_PASSWORD") or secrets.token_urlsafe(12)
     create_owner(conn, "owner", "Platform owner", password)
     conn.commit()
     return password

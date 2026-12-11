@@ -3,7 +3,7 @@
 
 // Light or dark: the saved choice wins, otherwise the system preference. This runs before the
 // screens paint, so the page never flashes the wrong theme.
-const THEME_KEY = 'paperdesk-theme';
+const THEME_KEY = 'qrafted-theme';
 function preferredTheme() {
   try {
     const saved = localStorage.getItem(THEME_KEY);
@@ -46,7 +46,7 @@ async function api(method, url, body) {
 // upload came from these screens.
 async function uploadFile(url, blob) {
   const res = await fetch(url, { method: 'POST', credentials: 'same-origin',
-    headers: { 'X-Paper-Desk': '1', 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
+    headers: { 'X-Qrafted': '1', 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
   let data = {};
   try { data = await res.json(); } catch (e) { /* empty body */ }
   if (!res.ok) {

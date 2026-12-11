@@ -12,8 +12,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-os.environ.setdefault("PAPER_DESK_UPLOADS", tempfile.mkdtemp())
-os.environ.setdefault("PAPER_DESK_FIGURES", tempfile.mkdtemp())
+os.environ.setdefault("QRAFTED_UPLOADS", tempfile.mkdtemp())
+os.environ.setdefault("QRAFTED_FIGURES", tempfile.mkdtemp())
 import ai  # noqa: E402
 import db  # noqa: E402
 import docx_samples  # noqa: E402
@@ -402,7 +402,7 @@ class SolutionHttpTests(ServerCase):
         conn.close()
         # JSON only, and only for the teacher's own workspace
         self.assertEqual(a.request("POST", f"/api/ws/{a_info['ws']}/solution-draft", raw=b'{"text": "x"}',
-                                   headers={"Content-Type": "text/plain", "X-Paper-Desk": "0"})[0], 415)
+                                   headers={"Content-Type": "text/plain", "X-Qrafted": "0"})[0], 415)
         self.assertEqual(a.json("POST", f"/api/ws/{a_info['ws'] + 99}/solution-draft", {"text": "x"})[0], 404)
         # saving with the flag shows it in the bank
         status, res = a.json("POST", f"/api/ws/{a_info['ws']}/questions", {
@@ -427,9 +427,9 @@ class SolutionHttpTests(ServerCase):
         self.assertEqual(status, 200, res)
         bid = res["batch_id"]
         data = docx_samples.sample(png_bytes((5, 120, 5)))
-        # an upload without the Paper Desk header is refused
-        self.assertEqual(a.request("POST", f"/api/imports/{bid}/file", raw=data, headers={"X-Paper-Desk": "0"})[0], 403)
-        status, body = a.request("POST", f"/api/imports/{bid}/file", raw=data, headers={"X-Paper-Desk": "1"})
+        # an upload without the Qrafted header is refused
+        self.assertEqual(a.request("POST", f"/api/imports/{bid}/file", raw=data, headers={"X-Qrafted": "0"})[0], 403)
+        status, body = a.request("POST", f"/api/imports/{bid}/file", raw=data, headers={"X-Qrafted": "1"})
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body)["reader"], "text")
         status, d = a.json("GET", f"/api/imports/{bid}")

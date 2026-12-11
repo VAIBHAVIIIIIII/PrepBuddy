@@ -1,12 +1,12 @@
 """Move the old single-institute data into one institute of the hosted version.
 
-    python3 tools/migrate_to_institutes.py                      # data/paper_desk.db -> institute "demo"
+    python3 tools/migrate_to_institutes.py                      # data/qrafted.db -> institute "demo"
     python3 tools/migrate_to_institutes.py --slug sunrise --name "Sunrise Classes" --valid-until 2027-12-31 \
         --exams JEE_MAIN,JEE_ADV
 
 What it does:
-  1. copies data/paper_desk.db with SQLite's online backup API (a consistent copy even if the old server is
-     still running) to data/institutes/<slug>/paper_desk.db, and brings its schema up to date;
+  1. copies data/qrafted.db with SQLite's online backup API (a consistent copy even if the old server is
+     still running) to data/institutes/<slug>/qrafted.db, and brings its schema up to date;
   2. copies data/figures/ and data/uploads/ into data/institutes/<slug>/;
   3. records the institute and its licence in data/control.db.
 
@@ -83,7 +83,7 @@ def migrate(source, slug="demo", name="Demo institute", valid_until=None, exams=
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--source", default=os.path.join(tenancy.data_dir(), "paper_desk.db"))
+    parser.add_argument("--source", default=os.path.join(tenancy.data_dir(), "qrafted.db"))
     parser.add_argument("--slug", default="demo", help="institute code (default demo)")
     parser.add_argument("--name", default="Demo institute")
     parser.add_argument("--valid-until", help="last paid day, YYYY-MM-DD (default: one year from today)")
@@ -97,7 +97,7 @@ def main():
     print("  " + ", ".join(f"{n} {t}" for t, n in out["counts"].items()))
     print(f"  copied folders: {', '.join(out['copied']) or 'none'}; licence valid until {out['valid_until']}")
     print("Sign in with institute code '%s' and the old usernames and passwords." % out["slug"])
-    print("Then move the old data/paper_desk.db, data/figures and data/uploads somewhere safe.")
+    print("Then move the old data/qrafted.db, data/figures and data/uploads somewhere safe.")
 
 
 if __name__ == "__main__":

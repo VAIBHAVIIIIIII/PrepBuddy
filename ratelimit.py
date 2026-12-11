@@ -2,8 +2,8 @@
 
 Each rule allows `limit` requests per `window` seconds for one key (an IP address, or an institute and username).
 Counting uses a sliding window of timestamps, so a burst cannot reset at a fixed minute boundary.
-The limits can be changed with PAPER_DESK_RATE_<RULE>=<limit>/<seconds>, for example PAPER_DESK_RATE_LOGIN_IP=20/300.
-PAPER_DESK_RATE_LIMITS=0 turns limiting off (for load tests).
+The limits can be changed with QRAFTED_RATE_<RULE>=<limit>/<seconds>, for example QRAFTED_RATE_LOGIN_IP=20/300.
+QRAFTED_RATE_LIMITS=0 turns limiting off (for load tests).
 """
 import ipaddress
 import os
@@ -28,7 +28,7 @@ class Limited(Exception):
 
 
 def _rule(name):
-    raw = os.environ.get("PAPER_DESK_RATE_" + name.upper())
+    raw = os.environ.get("QRAFTED_RATE_" + name.upper())
     if raw:
         try:
             limit, window = raw.split("/")
@@ -44,7 +44,7 @@ class Limiter:
         self._lock = threading.Lock()
 
     def enabled(self):
-        return os.environ.get("PAPER_DESK_RATE_LIMITS", "1") != "0"
+        return os.environ.get("QRAFTED_RATE_LIMITS", "1") != "0"
 
     def hit(self, rule, key, now=None):
         """Count one request; raise Limited when the rule's limit is already used up."""
@@ -80,9 +80,9 @@ LIMITER = Limiter()
 
 
 def client_ip(peer, forwarded_for):
-    """The address to count. Behind the reverse proxy (PAPER_DESK_TRUST_PROXY=1, request from this machine) it is the
+    """The address to count. Behind the reverse proxy (QRAFTED_TRUST_PROXY=1, request from this machine) it is the
     last address in X-Forwarded-For, the one the proxy added; anything before it could have been sent by the client."""
-    if os.environ.get("PAPER_DESK_TRUST_PROXY") == "1" and peer in ("127.0.0.1", "::1") and forwarded_for:
+    if os.environ.get("QRAFTED_TRUST_PROXY") == "1" and peer in ("127.0.0.1", "::1") and forwarded_for:
         last = forwarded_for.split(",")[-1].strip()
         try:
             return str(ipaddress.ip_address(last))
